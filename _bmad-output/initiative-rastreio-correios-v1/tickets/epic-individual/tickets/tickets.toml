@@ -1,0 +1,128 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Base executável e configuração"
+covers = ["E01-REQ-0101", "E01-REQ-0102", "E01-REQ-0103"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-9"]
+context = ["docs/Arquitetura.md", "docs/PRD.md"]
+after = []
+hitl = false
+risk = "medium"
+description = "Base executável e configuração."
+verify = "Executar uv sync e uv run pytest. Validar defaults e sobrescritas com ambiente isolado, sem rede."
+refine = true
+references = ["docs/Arquitetura.md — Stack tecnológico e Variáveis de ambiente"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Schemas e erros comuns"
+covers = ["E01-REQ-0201", "E01-REQ-0202", "E01-REQ-0203"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-6", "INV-8"]
+context = ["docs/UX-Design.md", "docs/PRD.md"]
+after = [1]
+hitl = false
+risk = "medium"
+description = "Schemas e erros comuns."
+verify = "Serializar amostras da UX e comparar chaves, formatos, mensagem em pt-BR e correlação. Testar situacao inédita."
+refine = true
+references = ["docs/UX-Design.md — Modelo de classes, ErroResponse e Cabeçalhos HTTP"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Parser individual com fixtures"
+covers = ["E01-REQ-0301", "E01-REQ-0302"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-7", "INV-10"]
+context = ["docs/PRD.md"]
+after = [2]
+hitl = false
+risk = "medium"
+description = "Parser individual com fixtures."
+verify = "Rodar testes com fixture capturada de sucesso e de HTTP 200 com erro verdadeiro e mensagem Período inválido. Entrada malformada gera falha técnica, nunca 404."
+refine = true
+references = ["docs/PRD.md — Objeto normalizado e E01"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Cache positivo e negativo"
+covers = ["E01-REQ-0401", "E01-REQ-0402"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-5", "INV-7"]
+context = ["docs/Arquitetura.md", "docs/PRD.md"]
+after = [2]
+hitl = false
+risk = "medium"
+description = "Cache positivo e negativo."
+verify = "Com relógio falso, testar um instante antes do TTL e no vencimento para os três prazos. Confirmar zero chamadas ao adaptador em acertos."
+refine = true
+references = ["docs/Arquitetura.md — AD-4"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Admissão FIFO e pacing"
+covers = ["E01-REQ-0501", "E01-REQ-0502", "E01-REQ-0503", "E01-REQ-0504"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-2", "INV-3", "INV-11", "INV-12"]
+context = ["docs/Arquitetura.md", "docs/PRD.md"]
+after = [4]
+hitl = false
+risk = "medium"
+description = "Admissão FIFO e pacing."
+verify = "Com relógio e adaptador falsos, verificar ordem, uma execução simultânea, 17º aguardando rejeitado, expiração em 25 s e nono envio bloqueado até liberar cota."
+refine = true
+references = ["docs/Arquitetura.md — AD-2 e AD-3"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Estados da sessão em testes offline"
+covers = ["E01-REQ-0601", "E01-REQ-0602", "E01-REQ-0603"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-1", "INV-4", "INV-10", "INV-13"]
+context = ["docs/PRD.md"]
+after = [3, 5]
+hitl = false
+risk = "medium"
+description = "Estados da sessão em testes offline."
+verify = "Injetar respostas simuladas 403/sucesso e 403/403. Verificar no máximo dois envios, uma renovação e nenhum envio adicional se a cota acabar."
+refine = true
+references = ["docs/PRD.md — Ciclo de vida da consulta"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Rastreio individual autenticado"
+covers = ["E01-REQ-0701", "E01-REQ-0702", "E01-REQ-0703"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-5", "INV-6", "INV-7", "INV-8"]
+context = ["docs/PRD.md"]
+after = [6]
+hitl = false
+risk = "medium"
+description = "Rastreio individual autenticado."
+verify = "Com cliente ASGI e fixtures offline, verificar autenticação ligada/desligada, erro 422, 404 em acerto negativo, 200 frio/quente e uma chamada ao adaptador para dois GETs válidos."
+refine = true
+references = ["docs/PRD.md — Contrato HTTP e Matriz de erros"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Adaptador do portal via navegador (Chrome/CDP)"
+covers = ["E01-REQ-0801", "E01-REQ-0802", "E01-REQ-0803"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+invariants = ["INV-1", "INV-2", "INV-4", "INV-10", "INV-13"]
+context = ["docs/Arquitetura.md", "docs/PRD.md"]
+after = [6]
+hitl = false
+risk = "high"
+description = "Adaptador real do portal via Chrome headed sob Xvfb e CDP porta fixa 9333."
+verify = "Executar testes unitários offline com dublê de transporte CDP (single/multi, renovação de token, 403 retry único, 429 e timeout) e smoke opcional gated por variável de ambiente com 1 código recente em host com IPv6."
+refine = true
+references = ["docs/Arquitetura.md — AD-1, AD-2, AD-5 e AD-7", "docs/PRD.md — Mapa de épicos, E01"]
+
