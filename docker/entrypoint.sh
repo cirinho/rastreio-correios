@@ -23,8 +23,16 @@ cleanup() {
 trap 'cleanup; exit 0' TERM INT
 
 # Segredo via Docker secret/arquivo (API_TOKEN_FILE), sem gravar no repositório.
-if [ -z "${API_TOKEN:-}" ] && [ -n "${API_TOKEN_FILE:-}" ] && [ -r "${API_TOKEN_FILE}" ]; then
+if [ -z "${API_TOKEN:-}" ] && [ -n "${API_TOKEN_FILE:-}" ]; then
+  if [ ! -r "${API_TOKEN_FILE}" ]; then
+    echo "[entrypoint] API_TOKEN_FILE configurado, mas ilegível: ${API_TOKEN_FILE}" >&2
+    exit 1
+  fi
   API_TOKEN="$(tr -d '\r\n' < "${API_TOKEN_FILE}")"
+  if [ -z "${API_TOKEN}" ]; then
+    echo "[entrypoint] API_TOKEN_FILE está vazio: ${API_TOKEN_FILE}" >&2
+    exit 1
+  fi
   export API_TOKEN
 fi
 

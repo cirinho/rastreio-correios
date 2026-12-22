@@ -283,6 +283,40 @@ class AdaptadorPortalCDP:
         if await self._avaliar(cliente, _JS_CLICK) is not True:
             raise PortalIndisponivelError()
 
+    async def _aguardar_fim_rede(
+        self, cliente: TransporteCDP, *, desde: int, timeout: float
+    ) -> tuple[int, str, dict[str, Any]]:
+        """Espera pelo primeiro `loadingFinished` ou `loadingFailed` a partir de `desde`."""
+
+        tarefas = {
+            asyncio.create_task(
+                cliente.aguardar_evento("Network.loadingFinished", desde=desde, timeout=timeout)
+            ): "Network.loadingFinished",
+            asyncio.create_task(
+                cliente.aguardar_evento("Network.loadingFailed", desde=desde, timeout=timeout)
+            ): "Network.loadingFailed",
+        }
+        try:
+            done, _ = await asyncio.wait(
+                list(tarefas), timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+            )
+            resultados: list[tuple[int, str, dict[str, Any]]] = []
+            for tarefa, metodo in tarefas.items():
+                if tarefa in done:
+                    try:
+                        indice, params = tarefa.result()
+                    except Exception:
+                        continue
+                    resultados.append((indice, metodo, params))
+            if not resultados:
+                raise TimeoutError("sem evento de fim de rede")
+            return min(resultados, key=lambda item: item[0])
+        finally:
+            for tarefa in tarefas:
+                if not tarefa.done():
+                    tarefa.cancel()
+            await asyncio.gather(*tarefas, return_exceptions=True)
+
     async def _aguardar_resultado(
         self, cliente: TransporteCDP, codigos: list[str], marca: int
     ) -> tuple[int, Any]:
@@ -311,19 +345,24 @@ class AdaptadorPortalCDP:
         if not request_id:
             raise PortalIndisponivelError()
 
-        # Aguarda o corpo terminar de carregar.
+        # Aguarda o corpo terminar (loadingFinished) ou falhar (loadingFailed).
+        desde = indice_evento + 1
         while True:
             resta = limite - loop.time()
             if resta <= 0:
                 raise PortalIndisponivelError()
             try:
-                _, params_fim = await cliente.aguardar_evento(
-                    "Network.loadingFinished", desde=indice_evento + 1, timeout=resta
+                indice_fim, metodo_fim, params_fim = await self._aguardar_fim_rede(
+                    cliente, desde=desde, timeout=resta
                 )
             except TimeoutError as exc:
                 raise PortalIndisponivelError() from exc
-            if params_fim.get("requestId") == request_id:
-                break
+            desde = indice_fim + 1
+            if params_fim.get("requestId") != request_id:
+                continue
+            if metodo_fim == "Network.loadingFailed":
+                raise PortalIndisponivelError()
+            break
 
         try:
             corpo = await cliente.enviar(

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, Protocol
 
 import httpx
+
+MAX_EVENTOS_CDP = 2000
 
 
 class ErroCDP(RuntimeError):
@@ -38,7 +41,9 @@ class CDPWebSocket:
         self._leitor: asyncio.Task | None = None
         self._prox_id = 0
         self._pendentes: dict[int, asyncio.Future] = {}
-        self._eventos: list[dict[str, Any]] = []
+        self._eventos: deque[dict[str, Any]] = deque()
+        self._primeiro_indice = 0
+        self._proximo_indice = 0
         self._cond = asyncio.Condition()
         self._fechado = False
 
@@ -66,7 +71,7 @@ class CDPWebSocket:
                         "params": mensagem.get("params") or {},
                     }
                     async with self._cond:
-                        self._eventos.append(evento)
+                        self._armazenar_evento(evento)
                         self._cond.notify_all()
         except Exception as exc:  # conexão fechada/erro de leitura
             for fut in self._pendentes.values():
@@ -94,8 +99,17 @@ class CDPWebSocket:
         finally:
             self._pendentes.pop(ident, None)
 
+    def _armazenar_evento(self, evento: dict[str, Any]) -> None:
+        """Guarda o evento em buffer limitado, mantendo índices monotônicos."""
+
+        if len(self._eventos) >= MAX_EVENTOS_CDP:
+            self._eventos.popleft()
+            self._primeiro_indice += 1
+        self._eventos.append(evento)
+        self._proximo_indice += 1
+
     def marcar_eventos(self) -> int:
-        return len(self._eventos)
+        return self._proximo_indice
 
     async def aguardar_evento(
         self, metodo: str, *, desde: int, timeout: float
@@ -104,8 +118,9 @@ class CDPWebSocket:
         limite = loop.time() + timeout
         async with self._cond:
             while True:
-                for indice in range(desde, len(self._eventos)):
-                    evento = self._eventos[indice]
+                inicio = max(desde, self._primeiro_indice)
+                for indice in range(inicio, self._proximo_indice):
+                    evento = self._eventos[indice - self._primeiro_indice]
                     if evento["metodo"] == metodo:
                         return indice, evento["params"]
                 resta = limite - loop.time()

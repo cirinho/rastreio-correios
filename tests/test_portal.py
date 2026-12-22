@@ -33,9 +33,11 @@ class FakeTransporteCDP:
         respostas: list[tuple[int, Any]],
         *,
         token_nunca: bool = False,
+        falha_rede: bool = False,
     ) -> None:
         self.respostas = list(respostas)
         self.token_nunca = token_nunca
+        self.falha_rede = falha_rede
         self.eventos: list[dict[str, Any]] = []
         self.comandos: list[tuple[str, dict[str, Any]]] = []
         self._cond = asyncio.Condition()
@@ -101,7 +103,10 @@ class FakeTransporteCDP:
                 "type": "Fetch",
             },
         )
-        self._novo_evento("Network.loadingFinished", {"requestId": request_id})
+        if self.falha_rede:
+            self._novo_evento("Network.loadingFailed", {"requestId": request_id})
+        else:
+            self._novo_evento("Network.loadingFinished", {"requestId": request_id})
         self._token = self._gerar_token()  # renovarTurnstile() do portal
         async with self._cond:
             self._cond.notify_all()
@@ -299,6 +304,36 @@ async def test_servico_aciona_cooldown_quando_portal_responde_429() -> None:
         await servico.consultar_individual("BB000000000BR")
     assert exc2.value.retry_after >= 1
     assert fake.cliques == 1
+
+
+async def test_loading_failed_falha_rapido_com_portal_indisponivel() -> None:
+    fake = FakeTransporteCDP([(200, {"codObjeto": "AA000000000BR", "eventos": []})], falha_rede=True)
+    ctrl = ControleCapacidade()
+    adaptador = AdaptadorPortalCDP(
+        settings=Settings(), transporte=fake, intervalo_poll=0.001, timeout_resposta=5.0
+    )
+    import time as _time
+
+    inicio = _time.perf_counter()
+    with pytest.raises(PortalIndisponivelError):
+        await adaptador.buscar(["AA000000000BR"], reservar_envio=ctrl.registrar_envio)
+    assert _time.perf_counter() - inicio < 1.0
+
+
+async def test_buffer_de_eventos_cdp_tem_limite() -> None:
+    from app.worker.cdp import CDPWebSocket, MAX_EVENTOS_CDP
+
+    cdp = CDPWebSocket("ws://local")
+    for i in range(MAX_EVENTOS_CDP + 300):
+        cdp._armazenar_evento({"metodo": "Network.dataReceived", "params": {"i": i}})
+
+    assert len(cdp._eventos) == MAX_EVENTOS_CDP
+    assert cdp.marcar_eventos() == MAX_EVENTOS_CDP + 300
+    indice, params = await cdp.aguardar_evento(
+        "Network.dataReceived", desde=MAX_EVENTOS_CDP + 250, timeout=0.05
+    )
+    assert indice == MAX_EVENTOS_CDP + 250
+    assert params["i"] == MAX_EVENTOS_CDP + 250
 
 
 @pytest.mark.skipif(

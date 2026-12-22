@@ -7,6 +7,7 @@ import math
 import re
 import time
 import unicodedata
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -160,15 +161,15 @@ class ControleCapacidade:
         self._pace_window_min = pace_window_min
         self._cooldown = timedelta(seconds=cooldown_sec)
         self._relogio = relogio or (lambda: datetime.now(timezone.utc))
-        self._lock = asyncio.Lock()
-        self._aguardando = 0
+        self._ocupado = False
+        self._fila: deque[asyncio.Future] = deque()
         self._envios: list[datetime] = []
         self._cooldown_ate: datetime | None = None
 
     # -- leituras ---------------------------------------------------------
     @property
     def fila_aguardando(self) -> int:
-        return self._aguardando
+        return len(self._fila)
 
     @property
     def usadas_na_janela(self) -> int:
@@ -204,13 +205,17 @@ class ControleCapacidade:
         )
 
     def _verificar_cota(self) -> None:
-        if self._em_cooldown():
-            assert self._cooldown_ate is not None
-            raise self._rate_limit(self._segundos_ate(self._cooldown_ate), "portal_429")
         self._podar()
+        retry_cooldown = 0
+        if self._cooldown_ate is not None and self._relogio() < self._cooldown_ate:
+            retry_cooldown = self._segundos_ate(self._cooldown_ate)
+        retry_janela = 0
         if len(self._envios) >= self._pace_max:
-            libera = self._envios[0] + self._pace_window
-            raise self._rate_limit(self._segundos_ate(libera), "pacing_local")
+            retry_janela = self._segundos_ate(self._envios[0] + self._pace_window)
+        if retry_cooldown or retry_janela:
+            if retry_cooldown >= retry_janela:
+                raise self._rate_limit(max(1, retry_cooldown), "portal_429")
+            raise self._rate_limit(max(1, retry_janela), "pacing_local")
 
     def registrar_envio(self) -> None:
         """Reserva uma posição na janela para um POST efetivo ao portal.
@@ -227,29 +232,54 @@ class ControleCapacidade:
         self._cooldown_ate = self._relogio() + self._cooldown
 
     # -- fila FIFO --------------------------------------------------------
+    def _liberar(self) -> None:
+        while self._fila:
+            fut = self._fila.popleft()
+            if not fut.done():
+                fut.set_result(None)
+                return
+        self._ocupado = False
+
+    def _desistir(self, fut: asyncio.Future) -> None:
+        if fut.done() and not fut.cancelled():
+            # A vez foi entregue apesar do timeout/cancelamento: repassa.
+            self._liberar()
+            return
+        try:
+            self._fila.remove(fut)
+        except ValueError:
+            pass
+
     @asynccontextmanager
     async def adquirir(self):
-        """Adquire a vez na fila (uma execução por vez, FIFO, com timeout)."""
+        """Adquire a vez na fila (uma execução por vez, FIFO, com timeout).
+
+        A posse é controlada por `_ocupado` + fila explícita de futures, sem
+        brecha entre a liberação do lock e a contagem da espera.
+        """
 
         self._verificar_cota()
 
-        if self._lock.locked():
-            if self._aguardando >= self._queue_max_size:
-                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada")
-            self._aguardando += 1
-            try:
-                await asyncio.wait_for(self._lock.acquire(), timeout=self._queue_timeout_sec)
-            except TimeoutError as exc:
-                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada") from exc
-            finally:
-                self._aguardando -= 1
+        if not self._ocupado:
+            self._ocupado = True
         else:
-            await self._lock.acquire()
+            if len(self._fila) >= self._queue_max_size:
+                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada")
+            fut: asyncio.Future = asyncio.get_running_loop().create_future()
+            self._fila.append(fut)
+            try:
+                await asyncio.wait_for(fut, timeout=self._queue_timeout_sec)
+            except TimeoutError as exc:
+                self._desistir(fut)
+                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada") from exc
+            except asyncio.CancelledError:
+                self._desistir(fut)
+                raise
 
         try:
             yield
         finally:
-            self._lock.release()
+            self._liberar()
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +395,18 @@ class ServicoRastreio:
         async with self.controle.adquirir():
             medicao.fila_ms = (time.perf_counter() - inicio_fila) * 1000
 
+            # Revalida após a vez: outra requisição pode ter preenchido o cache.
+            resposta = self.cache.obter(codigo_norm)
+            if resposta.estado == "positivo":
+                medicao.cache = True
+                medicao.cache_hits = 1
+                assert resposta.objeto is not None
+                return resposta.objeto
+            if resposta.estado == "negativo":
+                medicao.cache = True
+                medicao.cache_hits = 1
+                raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm})
+
             def reservar_envio() -> None:
                 self.controle.registrar_envio()
                 medicao.portal_post += 1
@@ -381,6 +423,8 @@ class ServicoRastreio:
             except PeriodoInvalidoError as exc:
                 self.cache.armazenar_negativo(codigo_norm)
                 raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm}) from exc
+            if objeto.codigo != codigo_norm:
+                raise PortalIndisponivelError()
             self.cache.armazenar(codigo_norm, objeto)
             return objeto
 
@@ -414,47 +458,73 @@ class ServicoRastreio:
             async with self.controle.adquirir():
                 medicao.fila_ms = (time.perf_counter() - inicio_fila) * 1000
 
-                def reservar_envio() -> None:
-                    self.controle.registrar_envio()
-                    medicao.portal_post += 1
-
-                try:
-                    dados = await self.adaptador.buscar(pendentes, reservar_envio=reservar_envio)
-                except RateLimitPortalError:
-                    self.controle.registrar_429_portal()
-                    raise
-
-                consultado_em = self.consultado_em()
-                if len(pendentes) == 1:
-                    codigo = pendentes[0]
-                    try:
-                        objeto = parse_resultado_single(dados, consultado_em=consultado_em)
-                    except PeriodoInvalidoError:
-                        self.cache.armazenar_negativo(codigo)
+                # Revalida após a vez: outra requisição pode ter preenchido o cache.
+                revalidados: list[str] = []
+                for codigo in pendentes:
+                    resposta = self.cache.obter(codigo)
+                    if resposta.estado == "positivo":
+                        assert resposta.objeto is not None
+                        por_codigo[codigo] = resposta.objeto
+                        medicao.cache_hits += 1
+                    elif resposta.estado == "negativo":
                         por_codigo[codigo] = None
+                        medicao.cache_hits += 1
                     else:
-                        self.cache.armazenar(codigo, objeto)
-                        por_codigo[codigo] = objeto
-                else:
+                        revalidados.append(codigo)
+                pendentes = revalidados
+                medicao.cache = not pendentes
+
+                if pendentes:
+
+                    def reservar_envio() -> None:
+                        self.controle.registrar_envio()
+                        medicao.portal_post += 1
+
                     try:
-                        resultados = parse_resultado_multi(dados, consultado_em=consultado_em)
-                    except PeriodoInvalidoError:
-                        for codigo in pendentes:
+                        dados = await self.adaptador.buscar(
+                            pendentes, reservar_envio=reservar_envio
+                        )
+                    except RateLimitPortalError:
+                        self.controle.registrar_429_portal()
+                        raise
+
+                    consultado_em = self.consultado_em()
+                    if len(pendentes) == 1:
+                        codigo = pendentes[0]
+                        try:
+                            objeto = parse_resultado_single(
+                                dados, consultado_em=consultado_em
+                            )
+                        except PeriodoInvalidoError:
                             self.cache.armazenar_negativo(codigo)
                             por_codigo[codigo] = None
-                    else:
-                        for codigo in pendentes:
-                            resultado = resultados.get(codigo)
-                            if resultado is None:
+                        else:
+                            if objeto.codigo != codigo:
                                 raise PortalIndisponivelError()
-                            if resultado.periodo_invalido:
+                            self.cache.armazenar(codigo, objeto)
+                            por_codigo[codigo] = objeto
+                    else:
+                        try:
+                            resultados = parse_resultado_multi(
+                                dados, consultado_em=consultado_em
+                            )
+                        except PeriodoInvalidoError:
+                            for codigo in pendentes:
                                 self.cache.armazenar_negativo(codigo)
                                 por_codigo[codigo] = None
-                            elif resultado.objeto is not None:
-                                self.cache.armazenar(codigo, resultado.objeto)
-                                por_codigo[codigo] = resultado.objeto
-                            else:
-                                raise PortalIndisponivelError()
+                        else:
+                            for codigo in pendentes:
+                                resultado = resultados.get(codigo)
+                                if resultado is None:
+                                    raise PortalIndisponivelError()
+                                if resultado.periodo_invalido:
+                                    self.cache.armazenar_negativo(codigo)
+                                    por_codigo[codigo] = None
+                                elif resultado.objeto is not None:
+                                    self.cache.armazenar(codigo, resultado.objeto)
+                                    por_codigo[codigo] = resultado.objeto
+                                else:
+                                    raise PortalIndisponivelError()
 
         itens: list[ItemLoteResultado] = []
         sucesso = 0

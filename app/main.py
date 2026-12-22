@@ -42,6 +42,11 @@ _HTTP_SLUGS = {
     405: ("metodo_nao_permitido", "Método HTTP não permitido para esta rota."),
 }
 
+_MENSAGEM_REQUISICAO_INVALIDA = (
+    "Requisição inválida: verifique o corpo JSON e os campos obrigatórios "
+    "(ex.: lista 'codigos' com códigos SRO em texto)."
+)
+
 _bearer = HTTPBearer(
     auto_error=False,
     scheme_name="HTTPBearer",
@@ -194,11 +199,36 @@ def _request_id(request: Request) -> str:
 async def request_id_middleware(request: Request, call_next):
     """Ecoa `X-Request-ID` válido do cliente ou gera um; sempre devolve no header."""
 
+    request.state.inicio = time.perf_counter()
     incoming = request.headers.get(REQUEST_ID_HEADER, "").strip()
     request.state.request_id = incoming if _RE_REQUEST_ID.match(incoming) else novo_request_id()
     response = await call_next(request)
     response.headers[REQUEST_ID_HEADER] = request.state.request_id
     return response
+
+
+def _duracao_ms(request: Request) -> float | None:
+    inicio = getattr(request.state, "inicio", None)
+    if inicio is None:
+        return None
+    return round((time.perf_counter() - inicio) * 1000, 1)
+
+
+def _rota_para_log(request: Request) -> str:
+    rota = request.scope.get("route")
+    return str(getattr(rota, "path", request.url.path))
+
+
+def _log_rejeicao(request: Request, status: int, erro: str) -> None:
+    log_evento(
+        "requisicao_rejeitada",
+        nivel=logging.WARNING,
+        request_id=_request_id(request),
+        rota=_rota_para_log(request),
+        duration_ms=_duracao_ms(request),
+        status_http=status,
+        erro=erro,
+    )
 
 
 async def _handler_rastreio_error(request: Request, exc: RastreioError) -> JSONResponse:
@@ -225,10 +255,11 @@ async def _handler_validacao(request: Request, exc: RequestValidationError) -> J
 
     corpo = ErroResponse(
         erro="codigo_invalido",
-        mensagem=MENSAGENS["codigo_invalido"],
+        mensagem=_MENSAGEM_REQUISICAO_INVALIDA,
         detalhes={"erros": erros},
         request_id=_request_id(request),
     )
+    _log_rejeicao(request, 422, "codigo_invalido")
     return JSONResponse(status_code=422, content=corpo.model_dump())
 
 
@@ -242,6 +273,19 @@ async def _handler_http(request: Request, exc: StarletteHTTPException) -> JSONRe
     )
     headers = {"WWW-Authenticate": 'Bearer realm="rastreio-correios"'} if exc.status_code == 401 else None
     return JSONResponse(status_code=exc.status_code, content=corpo.model_dump(), headers=headers)
+
+
+async def _handler_inesperado(request: Request, exc: Exception) -> JSONResponse:
+    rid = _request_id(request)
+    corpo = ErroResponse(
+        erro="erro_interno",
+        mensagem="Erro interno inesperado. Informe o request_id ao suporte.",
+        detalhes=None,
+        request_id=rid,
+    )
+    return JSONResponse(
+        status_code=500, content=corpo.model_dump(), headers={REQUEST_ID_HEADER: rid}
+    )
 
 
 def criar_servico_padrao(settings: Settings | None = None) -> ServicoRastreio:
@@ -285,9 +329,11 @@ def verificar_autorizacao(
     if not esperado:
         return
     if credenciais is None:
+        _log_rejeicao(request, 401, "nao_autorizado")
         raise NaoAutorizadoError()
     apresentado = credenciais.credentials.strip()
     if not secrets.compare_digest(apresentado.encode("utf-8"), esperado.encode("utf-8")):
+        _log_rejeicao(request, 401, "nao_autorizado")
         raise NaoAutorizadoError()
 
 
@@ -311,6 +357,7 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
     app.add_exception_handler(RastreioError, _handler_rastreio_error)
     app.add_exception_handler(RequestValidationError, _handler_validacao)
     app.add_exception_handler(StarletteHTTPException, _handler_http)
+    app.add_exception_handler(Exception, _handler_inesperado)
 
     @app.get(
         "/health",

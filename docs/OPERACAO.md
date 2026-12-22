@@ -30,6 +30,8 @@ docker build -t rastreio-correios:local . \
 - A porta CDP `9333` escuta só em `127.0.0.1` dentro do container; exponha apenas `8000`.
 - `CHROME_NO_SANDBOX=true` (padrão) adiciona `--no-sandbox` ao Chrome; para desligar use
   `-e CHROME_NO_SANDBOX=false` (requer kernel com user namespaces).
+- O container roda como usuário não-root `appuser`; em bind mount, garanta escrita em
+  `/data/chrome-profile` para esse usuário (volume nomeado já herda a permissão da imagem).
 
 ## 3. Verificação (UJ-3)
 
@@ -51,6 +53,9 @@ curl -fsS -H "Authorization: Bearer $API_TOKEN" \
 
 `GET /health` só consulta o CDP local (`/json/version` e `/json/list`); **não** consulta o
 portal dos Correios. O `HEALTHCHECK` da imagem chama esse endpoint a cada 30 s.
+No boot, o Chrome abre `about:blank`; por isso `sessao_portal_pronta` fica `false` até a
+primeira consulta abrir `/app/index.php`. O critério de `200` é `chrome_conectado: true`
+(CDP local respondendo).
 
 ## 4. Docker Swarm / Portainer (BrLink)
 

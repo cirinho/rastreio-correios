@@ -35,7 +35,13 @@ RUN uv sync --frozen --no-dev
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh \
-    && mkdir -p /data/chrome-profile
+    && mkdir -p /data/chrome-profile \
+    && groupadd --system appuser \
+    && useradd --system --gid appuser --home-dir /home/appuser --create-home --shell /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app /data
+
+ENV HOME=/home/appuser
+USER appuser
 
 EXPOSE 8000
 
