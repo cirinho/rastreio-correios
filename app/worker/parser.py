@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -128,3 +129,62 @@ def parse_resultado_single(payload: Any, *, consultado_em: str) -> ObjetoRastrei
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise PortalIndisponivelError() from exc
+
+
+@dataclass(frozen=True)
+class ResultadoMulti:
+    """Resultado do parser para um código do lote."""
+
+    codigo: str
+    objeto: ObjetoRastreio | None = None
+    periodo_invalido: bool = False
+
+
+def _parse_item_grupo(item: Any, *, consultado_em: str) -> ResultadoMulti:
+    if not isinstance(item, dict) or not isinstance(item.get("objeto"), dict):
+        raise PortalIndisponivelError()
+    objeto = parse_resultado_single(item["objeto"], consultado_em=consultado_em)
+    return ResultadoMulti(codigo=objeto.codigo, objeto=objeto)
+
+
+def parse_resultado_multi(payload: Any, *, consultado_em: str) -> dict[str, ResultadoMulti]:
+    """Normaliza `rastroMulti.php`: transito[], entregue[] e semRastro[].
+
+    Indexa por código SRO normalizado, independentemente da ordem dos grupos.
+    SRO-012 em `semRastro[]` vira `periodo_invalido` apenas para aquele código.
+    """
+
+    dados = _decodificar(payload)
+
+    if dados.get("erro") is True:
+        mensagem = dados.get("mensagem")
+        if isinstance(mensagem, str) and _eh_periodo_invalido(mensagem):
+            raise PeriodoInvalidoError()
+        raise PortalIndisponivelError()
+
+    resultados: dict[str, ResultadoMulti] = {}
+
+    for grupo in ("transito", "entregue"):
+        itens = dados.get(grupo) or []
+        if not isinstance(itens, list):
+            raise PortalIndisponivelError()
+        for item in itens:
+            resultado = _parse_item_grupo(item, consultado_em=consultado_em)
+            resultados[resultado.codigo] = resultado
+
+    sem_rastro = dados.get("semRastro") or []
+    if not isinstance(sem_rastro, list):
+        raise PortalIndisponivelError()
+    for item in sem_rastro:
+        if not isinstance(item, dict):
+            raise PortalIndisponivelError()
+        codigo_bruto = item.get("codigo")
+        mensagem = item.get("mensagem")
+        if not isinstance(codigo_bruto, str) or not isinstance(mensagem, str):
+            raise PortalIndisponivelError()
+        if not _eh_periodo_invalido(mensagem):
+            raise PortalIndisponivelError()
+        codigo = codigo_bruto.strip().upper()
+        resultados[codigo] = ResultadoMulti(codigo=codigo, periodo_invalido=True)
+
+    return resultados
