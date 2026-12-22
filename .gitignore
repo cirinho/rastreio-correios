@@ -17,3 +17,10 @@ data/
 .DS_Store
 .idea/
 .vscode/
+
+# BMAD Method (ferramenta local; reinstalar com npx bmad-method)
+.agents/
+.hermes/
+_bmad/
+skills-lock.json
+
