@@ -59,9 +59,17 @@ cliente ──HTTP──► API (FastAPI)
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `GET` | `/health` | health check (API + Chrome) |
+| `GET` | `/health` | health check (API + Chrome; aberto) |
+| `GET` | `/docs` | Swagger UI em pt-BR com botão **Authorize** (aberto) |
+| `GET` | `/openapi.json` | especificação OpenAPI 3.1 (aberta) |
 | `GET` | `/v1/rastreio/{codigo}` | rastreia um objeto |
 | `POST` | `/v1/rastreio` | rastreia 2–20 objetos (1 token Turnstile) |
+
+Com `API_TOKEN` definido, as duas rotas `/v1/rastreio*` exigem
+`Authorization: Bearer <token>` (401 `nao_autorizado` antes do cache). Em `/docs`, use o
+botão **Authorize** para testar. Erros seguem o envelope `ErroResponse`
+(`erro`, `mensagem`, `detalhes`, `request_id`) e toda resposta traz `X-Request-ID`.
+`429`/`502`/`503` trazem `Retry-After` em segundos.
 
 ### Exemplo
 
@@ -99,20 +107,28 @@ curl -s http://localhost:8000/v1/rastreio/JN123456789BR | jq
 
 | HTTP | `erro` | Significado |
 |---|---|---|
-| `422` | `codigo_invalido` | formato fora do padrão SRO |
-| `404` | `periodo_invalido` | objeto fora dos 180 dias do portal |
-| `429` | `rate_limit` | cota de saída (pacing) ou de entrada |
-| `502` / `503` | `portal_indisponivel` / `desafio_falhou` | portal fora / Turnstile não concluiu |
+| `401` | `nao_autorizado` | Bearer ausente/incorreto quando `API_TOKEN` está definido |
+| `404` | `periodo_invalido` | objeto fora dos 180 dias do portal (só no `GET`) |
+| `422` | `codigo_invalido` | formato fora do SRO, ou lote fora de 2–20 únicos |
+| `429` | `rate_limit` | cota de saída (pacing 8/10 min), fila cheia ou 429 do portal |
+| `502` | `portal_indisponivel` | portal fora / resposta inválida / 403 persistente |
+| `503` | `desafio_falhou` | Turnstile não concluiu no tempo limite |
 
 ## Configuração
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `API_TOKEN` | *(vazio)* | Bearer token; se vazio, sem auth |
+| `API_TOKEN_FILE` | *(vazio)* | arquivo alternativo ao `API_TOKEN` (Docker secret) |
 | `PORT` | `8000` | porta da API |
-| `CACHE_TTL_MIN` | `60` | TTL do cache (30 quando "saiu para entrega") |
-| `PACE_MAX` / `PACE_WINDOW_MIN` | `8` / `10` | teto de consultas ao portal por janela |
+| `CACHE_TTL_MIN` / `CACHE_NEG_TTL_MIN` | `60` / `15` | TTL do cache positivo (30 se "saiu para entrega") e negativo |
+| `PACE_MAX` / `PACE_WINDOW_MIN` | `8` / `10` | teto de envios ao portal por janela |
+| `QUEUE_MAX_SIZE` / `QUEUE_TIMEOUT_SEC` | `16` / `25` | fila FIFO máxima e espera máxima |
+| `TURNSTILE_TIMEOUT_SEC` | `12` | tempo máximo para o token do Turnstile |
 | `CHROME_CDP_URL` | `http://127.0.0.1:9333` | porta de debug do Chrome (fixa) |
+| `CHROME_USER_DATA_DIR` | `/data/chrome-profile` | perfil persistente do Chrome |
+| `CHROME_NO_SANDBOX` | `true` | adiciona `--no-sandbox` ao Chrome |
+| `LOG_LEVEL` | `INFO` | nível dos logs JSON |
 | `TZ` | `America/Sao_Paulo` | fuso dos horários exibidos |
 
 ## Requisitos
@@ -148,6 +164,8 @@ docker run -d --name rastreio-correios -p 8000:8000 \
 - Em Swarm/Portainer: `replicas: 1` por IP de saída (a fila e a janela 8/10 min são em memória)
   e volume persistente em `/data/chrome-profile`.
 - Publicação no `ghcr.io/cirinho/rastreio-correios` é decisão de implantação (OQ-4).
+- **Operação completa** (Swarm/Portainer, IPv6, segredos, logs e OQ-4/OQ-5) em
+  [docs/OPERACAO.md](docs/OPERACAO.md).
 
 ## Desenvolvimento
 

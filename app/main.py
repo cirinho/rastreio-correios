@@ -12,11 +12,14 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.config import Settings, get_settings
 from app.exceptions import (
+    MENSAGEM_LOTE_INVALIDO,
+    MENSAGENS,
     NaoAutorizadoError,
     RastreioError,
 )
@@ -38,6 +41,140 @@ _HTTP_SLUGS = {
     404: ("nao_encontrado", "Rota ou recurso não encontrado."),
     405: ("metodo_nao_permitido", "Método HTTP não permitido para esta rota."),
 }
+
+_bearer = HTTPBearer(
+    auto_error=False,
+    scheme_name="HTTPBearer",
+    description=(
+        "Token Bearer opcional. Obrigatório apenas quando a variável de ambiente "
+        "API_TOKEN está definida; nesse caso envie Authorization: Bearer <token>."
+    ),
+)
+
+_RETRY_AFTER_HEADER = {
+    "description": "Segundos até nova tentativa segura (inteiro positivo).",
+    "schema": {"type": "integer", "minimum": 1},
+}
+_WWW_AUTH_HEADER = {
+    "description": 'Valor `Bearer realm="rastreio-correios"`.',
+    "schema": {"type": "string"},
+}
+
+
+def _exemplo_erro(slug: str, detalhes=None) -> dict:
+    return {
+        "erro": slug,
+        "mensagem": MENSAGENS[slug],
+        "detalhes": detalhes,
+        "request_id": "req_01jfp9d7f8",
+    }
+
+
+_RESPOSTAS_ERRO_COMUNS: dict[int | str, dict] = {
+    401: {
+        "model": ErroResponse,
+        "description": "Bearer ausente ou inválido quando API_TOKEN está definido (`nao_autorizado`).",
+        "headers": {"WWW-Authenticate": _WWW_AUTH_HEADER},
+        "content": {"application/json": {"example": _exemplo_erro("nao_autorizado")}},
+    },
+    422: {
+        "model": ErroResponse,
+        "description": (
+            "Código fora do padrão SRO ou lote fora de 2 a 20 códigos únicos após "
+            "trim+upper e deduplicação (`codigo_invalido`)."
+        ),
+        "content": {
+            "application/json": {
+                "example": {
+                    "erro": "codigo_invalido",
+                    "mensagem": MENSAGEM_LOTE_INVALIDO,
+                    "detalhes": {"recebidos": 2, "unicos": 1, "minimo": 2, "maximo": 20},
+                    "request_id": "req_01jfp9a1c2",
+                }
+            }
+        },
+    },
+    429: {
+        "model": ErroResponse,
+        "description": (
+            "Janela de 8 envios/10 min esgotada, fila cheia (16/25 s) ou 429 do portal "
+            "(`rate_limit`, `detalhes.origem` = pacing_local | fila_saturada | portal_429)."
+        ),
+        "headers": {"Retry-After": _RETRY_AFTER_HEADER},
+        "content": {
+            "application/json": {
+                "example": _exemplo_erro(
+                    "rate_limit", {"origem": "pacing_local", "retry_after_segundos": 42}
+                )
+            }
+        },
+    },
+    502: {
+        "model": ErroResponse,
+        "description": (
+            "Portal dos Correios indisponível, resposta inválida ou 403 persistente "
+            "após o retry único (`portal_indisponivel`)."
+        ),
+        "headers": {"Retry-After": _RETRY_AFTER_HEADER},
+        "content": {"application/json": {"example": _exemplo_erro("portal_indisponivel")}},
+    },
+    503: {
+        "model": ErroResponse,
+        "description": (
+            "Desafio Turnstile não concluiu no tempo limite (`desafio_falhou`) ou "
+            "Chrome/CDP local indisponível no boot (`portal_indisponivel`)."
+        ),
+        "headers": {"Retry-After": _RETRY_AFTER_HEADER},
+        "content": {"application/json": {"example": _exemplo_erro("desafio_falhou")}},
+    },
+}
+
+RESPOSTAS_GET: dict[int | str, dict] = {
+    **_RESPOSTAS_ERRO_COMUNS,
+    404: {
+        "model": ErroResponse,
+        "description": (
+            "Objeto fora da janela de 180 dias do portal ou sem registro ativo "
+            "(`periodo_invalido`); cacheado negativamente por 15 min."
+        ),
+        "content": {
+            "application/json": {
+                "example": _exemplo_erro(
+                    "periodo_invalido", {"codigo": "AA000000000BR"}
+                )
+            }
+        },
+    },
+}
+
+RESPOSTAS_POST: dict[int | str, dict] = {
+    **_RESPOSTAS_ERRO_COMUNS,
+}
+# POST não devolve 404: período inválido vem como item ok=false no HTTP 200.
+
+DESCRICAO_APP = """\
+API self-hosted para rastreio de objetos dos Correios pelo portal oficial.
+
+**Autenticação:** `Bearer` opcional — obrigatório apenas quando `API_TOKEN` está definido.
+Use o botão **Authorize** no Swagger UI para testar as rotas protegidas.
+
+**Envelope de erro:** `ErroResponse` = `{erro, mensagem, detalhes, request_id}` para
+`401`, `404`, `422`, `429`, `502` e `503`. Toda resposta traz `X-Request-ID`.
+
+**Lote (`POST /v1/rastreio`):** aceita de **2 a 20 códigos SRO únicos** após `trim`+`upper`
+e deduplicação silenciosa (preserva a primeira ocorrência e a ordem). Duplicatas são
+removidas; qualquer código fora do formato rejeita o lote inteiro com `422`.
+`periodo_invalido` retorna `ok:false` apenas no item afetado, dentro do HTTP 200.
+
+**Capacidade:** uma consulta por vez, fila FIFO (até 16 aguardando / 25 s), janela
+deslizante de 8 envios ao portal a cada 10 min por IP e cache (60/30 min; negativo 15 min).
+Respostas `429`/`502`/`503` trazem o header `Retry-After` em segundos.
+
+**Saúde:** `GET /health` é aberto, consulta apenas o CDP local (`127.0.0.1:9333`) e
+responde `503` com `status: "degradado"` quando o Chrome não responde.
+
+**Documentação:** `GET /docs` (Swagger UI com Authorize) e `GET /openapi.json` são abertos.
+"""
 
 
 def novo_request_id() -> str:
@@ -85,8 +222,6 @@ async def _handler_validacao(request: Request, exc: RequestValidationError) -> J
     for item in exc.errors():
         local = ".".join(str(p) for p in item.get("loc", ()) if p != "body")
         erros.append({"campo": local, "motivo": item.get("msg", "valor inválido")})
-
-    from app.exceptions import MENSAGENS
 
     corpo = ErroResponse(
         erro="codigo_invalido",
@@ -139,30 +274,35 @@ def _obter_servico(request: Request) -> ServicoRastreio:
     return servico
 
 
-def verificar_autorizacao(request: Request) -> None:
+def verificar_autorizacao(
+    request: Request,
+    credenciais: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> None:
     """Bearer opcional: se API_TOKEN está definido, valida antes de qualquer cache."""
 
     servico = _obter_servico(request)
     esperado = servico.settings.api_token.get_secret_value()
     if not esperado:
         return
-
-    header = request.headers.get("authorization", "")
-    partes = header.split(maxsplit=1)
-    if len(partes) != 2 or partes[0].lower() != "bearer":
+    if credenciais is None:
         raise NaoAutorizadoError()
-    apresentado = partes[1].strip()
+    apresentado = credenciais.credentials.strip()
     if not secrets.compare_digest(apresentado.encode("utf-8"), esperado.encode("utf-8")):
         raise NaoAutorizadoError()
 
 
 def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> FastAPI:
-    """Cria a instância FastAPI com rotas, auth, middleware e handlers."""
+    """Cria a instância FastAPI com rotas, auth, OpenAPI, middleware e handlers."""
 
     app = FastAPI(
         title="rastreio-correios",
         version=__version__,
-        description="API self-hosted para rastreio de objetos dos Correios.",
+        description=DESCRICAO_APP,
+        license_info={"name": "MIT"},
+        openapi_tags=[
+            {"name": "Saúde", "description": "Probe de operação (API + Chrome)."},
+            {"name": "Rastreio", "description": "Consulta individual e em lote."},
+        ],
         lifespan=_lifespan,
     )
     app.state.servico = servico
@@ -172,7 +312,24 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
     app.add_exception_handler(RequestValidationError, _handler_validacao)
     app.add_exception_handler(StarletteHTTPException, _handler_http)
 
-    @app.get("/health", response_model=HealthStatus)
+    @app.get(
+        "/health",
+        response_model=HealthStatus,
+        tags=["Saúde"],
+        summary="Estado da API e do Chrome",
+        description=(
+            "Aberto (sem Bearer). Consulta apenas o CDP local (`/json/version` e `/json/list`); "
+            "nunca consulta o portal dos Correios. Retorna 503 com `status: \"degradado\"` quando "
+            "o Chrome/WebSocket CDP não responde."
+        ),
+        responses={
+            200: {"model": HealthStatus, "description": "API e Chrome operacionais."},
+            503: {
+                "model": HealthStatus,
+                "description": "Chrome/CDP indisponível (status degradado).",
+            },
+        },
+    )
     async def health(request: Request, response: Response) -> HealthStatus:
         servico_local = _obter_servico(request)
         estado = await request.app.state.sonda_chrome(servico_local.settings.chrome_cdp_url)
@@ -191,7 +348,16 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
     @app.get(
         "/v1/rastreio/{codigo}",
         response_model=ObjetoRastreio,
+        tags=["Rastreio"],
+        summary="Rastreia um objeto pelo código SRO",
+        description=(
+            "Aceita um código SRO (`AA123456789BR`; trim+upper aplicado antes de validar). "
+            "Com `API_TOKEN` definido exige `Authorization: Bearer <token>` antes do cache. "
+            "Cache positivo de 60 min (30 min quando o último evento indica saída para entrega) "
+            "e negativo de 15 min para `periodo_invalido` (404)."
+        ),
         dependencies=[Depends(verificar_autorizacao)],
+        responses=RESPOSTAS_GET,
     )
     async def rastrear_individual(codigo: str, request: Request) -> ObjetoRastreio:
         servico_local = _obter_servico(request)
@@ -199,11 +365,27 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
         inicio = time.perf_counter()
         status = 200
         erro: str | None = None
+        origem_429: str | None = None
+        resultado_log: dict | None = None
         try:
             objeto = await servico_local.consultar_individual(codigo, medicao=medicao)
+            resultado_log = {
+                "codigo": objeto.codigo,
+                "ok": True,
+                "erro": None,
+                "cache": medicao.cache,
+            }
         except RastreioError as exc:
             status = exc.status_code
             erro = exc.erro
+            if status == 429 and isinstance(exc.detalhes, dict):
+                origem_429 = exc.detalhes.get("origem")
+            resultado_log = {
+                "codigo": codigo.strip().upper(),
+                "ok": False,
+                "erro": exc.erro,
+                "cache": medicao.cache,
+            }
             raise
         except Exception:
             status = 500
@@ -223,13 +405,26 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
                 duration_ms=round((time.perf_counter() - inicio) * 1000, 1),
                 status_http=status,
                 erro=erro,
+                origem_429=origem_429,
+                resultado=resultado_log,
             )
         return objeto
 
     @app.post(
         "/v1/rastreio",
         response_model=LoteRastreio,
+        tags=["Rastreio"],
+        summary="Rastreia um lote de 2 a 20 códigos SRO",
+        description=(
+            "Pipeline: trim+upper → deduplicação silenciosa (primeira ocorrência) → validação "
+            "SRO de todos os códigos → contagem de 2 a 20 únicos (senão 422 `codigo_invalido` "
+            "para o lote inteiro). Misses vão ao portal numa única chamada: 1 código usa "
+            "`resultado.php`; 2 a 20 usam `rastroMulti.php`. Retorna 200 com "
+            "`{total, sucesso, falha, consultado_em, resultados[{codigo, ok, rastreio, erro, mensagem}]}` "
+            "na ordem da primeira ocorrência; `periodo_invalido` vem com `ok:false` apenas no item."
+        ),
         dependencies=[Depends(verificar_autorizacao)],
+        responses=RESPOSTAS_POST,
     )
     async def rastrear_lote(corpo: LoteRequest, request: Request) -> LoteRastreio:
         servico_local = _obter_servico(request)
@@ -237,12 +432,25 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
         inicio = time.perf_counter()
         status = 200
         erro: str | None = None
+        origem_429: str | None = None
+        resultados_log: list[dict] | None = None
         try:
             lote = await servico_local.consultar_lote(corpo.codigos, medicao=medicao)
+            resultados_log = [
+                {
+                    "codigo": item.codigo,
+                    "ok": item.ok,
+                    "erro": item.erro,
+                    "cache": bool(item.rastreio.cache) if item.rastreio is not None else None,
+                }
+                for item in lote.resultados
+            ]
         except RastreioError as exc:
             status = exc.status_code
             erro = exc.erro
             medicao.codigos_qtd = len(corpo.codigos)
+            if status == 429 and isinstance(exc.detalhes, dict):
+                origem_429 = exc.detalhes.get("origem")
             raise
         except Exception:
             status = 500
@@ -262,6 +470,8 @@ def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> Fast
                 duration_ms=round((time.perf_counter() - inicio) * 1000, 1),
                 status_http=status,
                 erro=erro,
+                origem_429=origem_429,
+                resultados=resultados_log or [],
             )
         return lote
 

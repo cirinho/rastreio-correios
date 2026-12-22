@@ -22,6 +22,12 @@ cleanup() {
 }
 trap 'cleanup; exit 0' TERM INT
 
+# Segredo via Docker secret/arquivo (API_TOKEN_FILE), sem gravar no repositório.
+if [ -z "${API_TOKEN:-}" ] && [ -n "${API_TOKEN_FILE:-}" ] && [ -r "${API_TOKEN_FILE}" ]; then
+  API_TOKEN="$(tr -d '\r\n' < "${API_TOKEN_FILE}")"
+  export API_TOKEN
+fi
+
 mkdir -p "$CHROME_USER_DATA_DIR"
 
 echo "[entrypoint] iniciando Xvfb em ${DISPLAY}"
