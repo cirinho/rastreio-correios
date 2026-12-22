@@ -21,7 +21,7 @@ from app.exceptions import (
     RastreioError,
 )
 from app.logs import configurar_logs, log_evento
-from app.schemas import ErroResponse, ObjetoRastreio
+from app.schemas import ErroResponse, LoteRastreio, LoteRequest, ObjetoRastreio
 from app.service import MedicaoConsulta, ServicoRastreio
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -191,8 +191,9 @@ def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
                 nivel=logging.INFO,
                 request_id=getattr(request.state, "request_id", None),
                 rota="/v1/rastreio/{codigo}",
-                codigos_qtd=1,
+                codigos_qtd=medicao.codigos_qtd,
                 cache=medicao.cache,
+                cache_hits=medicao.cache_hits,
                 portal_post=medicao.portal_post,
                 fila_ms=round(medicao.fila_ms, 1),
                 duration_ms=round((time.perf_counter() - inicio) * 1000, 1),
@@ -200,6 +201,45 @@ def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
                 erro=erro,
             )
         return objeto
+
+    @app.post(
+        "/v1/rastreio",
+        response_model=LoteRastreio,
+        dependencies=[Depends(verificar_autorizacao)],
+    )
+    async def rastrear_lote(corpo: LoteRequest, request: Request) -> LoteRastreio:
+        servico_local = _obter_servico(request)
+        medicao = MedicaoConsulta()
+        inicio = time.perf_counter()
+        status = 200
+        erro: str | None = None
+        try:
+            lote = await servico_local.consultar_lote(corpo.codigos, medicao=medicao)
+        except RastreioError as exc:
+            status = exc.status_code
+            erro = exc.erro
+            medicao.codigos_qtd = len(corpo.codigos)
+            raise
+        except Exception:
+            status = 500
+            erro = "erro_interno"
+            raise
+        finally:
+            log_evento(
+                "consulta_lote",
+                nivel=logging.INFO,
+                request_id=getattr(request.state, "request_id", None),
+                rota="/v1/rastreio",
+                codigos_qtd=medicao.codigos_qtd,
+                cache=medicao.cache,
+                cache_hits=medicao.cache_hits,
+                portal_post=medicao.portal_post,
+                fila_ms=round(medicao.fila_ms, 1),
+                duration_ms=round((time.perf_counter() - inicio) * 1000, 1),
+                status_http=status,
+                erro=erro,
+            )
+        return lote
 
     return app
 

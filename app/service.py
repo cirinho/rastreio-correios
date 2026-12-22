@@ -16,13 +16,16 @@ from zoneinfo import ZoneInfo
 
 from app.config import Settings, get_settings
 from app.exceptions import (
+    MENSAGEM_LOTE_INVALIDO,
+    MENSAGENS,
     CodigoInvalidoError,
     PeriodoInvalidoError,
+    PortalIndisponivelError,
     RateLimitError,
     RateLimitPortalError,
 )
-from app.schemas import ObjetoRastreio, PacingStatus
-from app.worker.parser import parse_resultado_single
+from app.schemas import ItemLoteResultado, LoteRastreio, ObjetoRastreio, PacingStatus
+from app.worker.parser import parse_resultado_multi, parse_resultado_single
 from app.worker.portal import AdaptadorPortal
 
 EstadoCache = Literal["miss", "positivo", "negativo"]
@@ -271,7 +274,39 @@ class MedicaoConsulta:
 
     fila_ms: float = 0.0
     cache: bool = False
+    cache_hits: int = 0
+    codigos_qtd: int = 1
     portal_post: int = 0
+
+
+def normalizar_lote(codigos: list[str]) -> list[str]:
+    """Pipeline do lote: trim+upper -> dedupe (1ª ocorrência) -> SRO -> 2..20."""
+
+    recebidos = len(codigos)
+    normalizados = [str(c).strip().upper() for c in codigos]
+
+    unicos: list[str] = []
+    vistos: set[str] = set()
+    for codigo in normalizados:
+        if codigo not in vistos:
+            vistos.add(codigo)
+            unicos.append(codigo)
+
+    invalidos = [c for c in unicos if not _RE_SRO.match(c)]
+    if invalidos:
+        raise CodigoInvalidoError(detalhes={"codigos_invalidos": invalidos})
+
+    if not 2 <= len(unicos) <= 20:
+        raise CodigoInvalidoError(
+            mensagem=MENSAGEM_LOTE_INVALIDO,
+            detalhes={
+                "recebidos": recebidos,
+                "unicos": len(unicos),
+                "minimo": 2,
+                "maximo": 20,
+            },
+        )
+    return unicos
 
 
 class ServicoRastreio:
@@ -318,10 +353,12 @@ class ServicoRastreio:
         resposta = self.cache.obter(codigo_norm)
         if resposta.estado == "positivo":
             medicao.cache = True
+            medicao.cache_hits = 1
             assert resposta.objeto is not None
             return resposta.objeto
         if resposta.estado == "negativo":
             medicao.cache = True
+            medicao.cache_hits = 1
             raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm})
 
         inicio_fila = time.perf_counter()
@@ -346,3 +383,103 @@ class ServicoRastreio:
                 raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm}) from exc
             self.cache.armazenar(codigo_norm, objeto)
             return objeto
+
+    async def consultar_lote(
+        self,
+        codigos: list[str],
+        *,
+        medicao: MedicaoConsulta | None = None,
+    ) -> LoteRastreio:
+        medicao = medicao if medicao is not None else MedicaoConsulta()
+        unicos = normalizar_lote(codigos)
+        medicao.codigos_qtd = len(unicos)
+
+        por_codigo: dict[str, ObjetoRastreio | None] = {}
+        pendentes: list[str] = []
+        for codigo in unicos:
+            resposta = self.cache.obter(codigo)
+            if resposta.estado == "positivo":
+                assert resposta.objeto is not None
+                por_codigo[codigo] = resposta.objeto
+                medicao.cache_hits += 1
+            elif resposta.estado == "negativo":
+                por_codigo[codigo] = None
+                medicao.cache_hits += 1
+            else:
+                pendentes.append(codigo)
+        medicao.cache = not pendentes
+
+        if pendentes:
+            inicio_fila = time.perf_counter()
+            async with self.controle.adquirir():
+                medicao.fila_ms = (time.perf_counter() - inicio_fila) * 1000
+
+                def reservar_envio() -> None:
+                    self.controle.registrar_envio()
+                    medicao.portal_post += 1
+
+                try:
+                    dados = await self.adaptador.buscar(pendentes, reservar_envio=reservar_envio)
+                except RateLimitPortalError:
+                    self.controle.registrar_429_portal()
+                    raise
+
+                consultado_em = self.consultado_em()
+                if len(pendentes) == 1:
+                    codigo = pendentes[0]
+                    try:
+                        objeto = parse_resultado_single(dados, consultado_em=consultado_em)
+                    except PeriodoInvalidoError:
+                        self.cache.armazenar_negativo(codigo)
+                        por_codigo[codigo] = None
+                    else:
+                        self.cache.armazenar(codigo, objeto)
+                        por_codigo[codigo] = objeto
+                else:
+                    try:
+                        resultados = parse_resultado_multi(dados, consultado_em=consultado_em)
+                    except PeriodoInvalidoError:
+                        for codigo in pendentes:
+                            self.cache.armazenar_negativo(codigo)
+                            por_codigo[codigo] = None
+                    else:
+                        for codigo in pendentes:
+                            resultado = resultados.get(codigo)
+                            if resultado is None:
+                                raise PortalIndisponivelError()
+                            if resultado.periodo_invalido:
+                                self.cache.armazenar_negativo(codigo)
+                                por_codigo[codigo] = None
+                            elif resultado.objeto is not None:
+                                self.cache.armazenar(codigo, resultado.objeto)
+                                por_codigo[codigo] = resultado.objeto
+                            else:
+                                raise PortalIndisponivelError()
+
+        itens: list[ItemLoteResultado] = []
+        sucesso = 0
+        falha = 0
+        for codigo in unicos:
+            valor = por_codigo[codigo]
+            if valor is None:
+                itens.append(
+                    ItemLoteResultado(
+                        codigo=codigo,
+                        ok=False,
+                        rastreio=None,
+                        erro="periodo_invalido",
+                        mensagem=MENSAGENS["periodo_invalido"],
+                    )
+                )
+                falha += 1
+            else:
+                itens.append(ItemLoteResultado(codigo=codigo, ok=True, rastreio=valor))
+                sucesso += 1
+
+        return LoteRastreio(
+            total=len(unicos),
+            sucesso=sucesso,
+            falha=falha,
+            consultado_em=self.consultado_em(),
+            resultados=itens,
+        )
