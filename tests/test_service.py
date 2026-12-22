@@ -103,3 +103,16 @@ def test_miss_nao_cria_entrada() -> None:
     cache = CacheRastreio(relogio=RelogioFalso(T0))
     assert cache.obter("AA000000000BR").estado == "miss"
     assert len(cache) == 0
+
+
+def test_ttl_30_min_quando_codigo_oec() -> None:
+    rel = RelogioFalso(T0)
+    cache = CacheRastreio(ttl_min=60, ttl_neg_min=15, relogio=rel)
+    obj = _objeto()
+    obj.eventos[0] = obj.eventos[0].model_copy(update={"codigo": "OEC", "descricao": "Outro texto"})
+    cache.armazenar("JN123456789BR", obj)
+
+    rel.avancar(minutes=29, seconds=59)
+    assert cache.obter("JN123456789BR").estado == "positivo"
+    rel.avancar(seconds=1)
+    assert cache.obter("JN123456789BR").estado == "miss"

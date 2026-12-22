@@ -1,14 +1,18 @@
-"""Cache TTL em memória do rastreio (positivo 60/30 min, negativo 15 min)."""
+"""Serviço de rastreio: cache TTL, admissão FIFO e pacing de envios."""
 
 from __future__ import annotations
 
+import asyncio
+import math
 import unicodedata
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from app.schemas import ObjetoRastreio
+from app.exceptions import RateLimitError
+from app.schemas import ObjetoRastreio, PacingStatus
 
 EstadoCache = Literal["miss", "positivo", "negativo"]
 
@@ -45,7 +49,10 @@ def _saiu_para_entrega(objeto: ObjetoRastreio) -> bool:
 
     if not objeto.eventos:
         return False
-    return "saiu para entrega" in _sem_acento(objeto.eventos[0].descricao).lower()
+    ultimo = objeto.eventos[0]
+    if ultimo.codigo.strip().upper() == "OEC":
+        return True
+    return "saiu para entrega" in _sem_acento(ultimo.descricao).lower()
 
 
 class CacheRastreio:
@@ -102,3 +109,130 @@ class CacheRastreio:
 
     def __len__(self) -> int:
         return len(self._itens)
+
+
+# ---------------------------------------------------------------------------
+# Admissão FIFO e pacing (story 1.5)
+# ---------------------------------------------------------------------------
+
+RETRY_AFTER_SATURACAO_SEG = 15
+COOLDOWN_429_PORTAL_SEG = 120
+
+
+class ControleCapacidade:
+    """Fila FIFO de execução única + janela deslizante de envios ao portal.
+
+    - No máximo 1 consulta executando (`asyncio.Lock` FIFO).
+    - Até 16 requisições aguardando; espera máxima de 25 s.
+    - Janela móvel de 8 envios a cada 10 min, contando cada `registrar_envio`.
+    - Se cota/cooldown bloqueiam: `RateLimitError` imediato com `retry_after`.
+    - Após 429 do portal: cooldown preventivo de 120 s.
+    """
+
+    def __init__(
+        self,
+        *,
+        queue_max_size: int = 16,
+        queue_timeout_sec: float = 25.0,
+        pace_max: int = 8,
+        pace_window_min: int = 10,
+        cooldown_sec: int = COOLDOWN_429_PORTAL_SEG,
+        relogio: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._queue_max_size = queue_max_size
+        self._queue_timeout_sec = float(queue_timeout_sec)
+        self._pace_max = pace_max
+        self._pace_window = timedelta(minutes=pace_window_min)
+        self._pace_window_min = pace_window_min
+        self._cooldown = timedelta(seconds=cooldown_sec)
+        self._relogio = relogio or (lambda: datetime.now(timezone.utc))
+        self._lock = asyncio.Lock()
+        self._aguardando = 0
+        self._envios: list[datetime] = []
+        self._cooldown_ate: datetime | None = None
+
+    # -- leituras ---------------------------------------------------------
+    @property
+    def fila_aguardando(self) -> int:
+        return self._aguardando
+
+    @property
+    def usadas_na_janela(self) -> int:
+        self._podar()
+        return len(self._envios)
+
+    def pacing_status(self) -> PacingStatus:
+        self._podar()
+        usadas = len(self._envios)
+        return PacingStatus(
+            limite=self._pace_max,
+            janela_minutos=self._pace_window_min,
+            usadas_na_janela=usadas,
+            restantes_na_janela=max(0, self._pace_max - usadas),
+        )
+
+    # -- pacing -----------------------------------------------------------
+    def _podar(self) -> None:
+        agora = self._relogio()
+        limite = agora - self._pace_window
+        self._envios = [t for t in self._envios if t > limite]
+
+    def _em_cooldown(self) -> bool:
+        return self._cooldown_ate is not None and self._relogio() < self._cooldown_ate
+
+    def _segundos_ate(self, alvo: datetime) -> int:
+        return max(1, math.ceil((alvo - self._relogio()).total_seconds()))
+
+    def _rate_limit(self, retry_after: int, origem: str) -> RateLimitError:
+        return RateLimitError(
+            retry_after=retry_after,
+            detalhes={"origem": origem, "retry_after_segundos": retry_after},
+        )
+
+    def _verificar_cota(self) -> None:
+        if self._em_cooldown():
+            assert self._cooldown_ate is not None
+            raise self._rate_limit(self._segundos_ate(self._cooldown_ate), "portal_429")
+        self._podar()
+        if len(self._envios) >= self._pace_max:
+            libera = self._envios[0] + self._pace_window
+            raise self._rate_limit(self._segundos_ate(libera), "pacing_local")
+
+    def registrar_envio(self) -> None:
+        """Reserva uma posição na janela para um POST efetivo ao portal.
+
+        Deve ser chamado antes de cada envio (inclusive retry após 403).
+        """
+
+        self._verificar_cota()
+        self._envios.append(self._relogio())
+
+    def registrar_429_portal(self) -> None:
+        """Ativa o cooldown preventivo após o portal responder HTTP 429."""
+
+        self._cooldown_ate = self._relogio() + self._cooldown
+
+    # -- fila FIFO --------------------------------------------------------
+    @asynccontextmanager
+    async def adquirir(self):
+        """Adquire a vez na fila (uma execução por vez, FIFO, com timeout)."""
+
+        self._verificar_cota()
+
+        if self._lock.locked():
+            if self._aguardando >= self._queue_max_size:
+                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada")
+            self._aguardando += 1
+            try:
+                await asyncio.wait_for(self._lock.acquire(), timeout=self._queue_timeout_sec)
+            except TimeoutError as exc:
+                raise self._rate_limit(RETRY_AFTER_SATURACAO_SEG, "fila_saturada") from exc
+            finally:
+                self._aguardando -= 1
+        else:
+            await self._lock.acquire()
+
+        try:
+            yield
+        finally:
+            self._lock.release()
