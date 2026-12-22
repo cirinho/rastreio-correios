@@ -19,6 +19,7 @@ from app.exceptions import (
     CodigoInvalidoError,
     PeriodoInvalidoError,
     RateLimitError,
+    RateLimitPortalError,
 )
 from app.schemas import ObjetoRastreio, PacingStatus
 from app.worker.parser import parse_resultado_single
@@ -331,7 +332,13 @@ class ServicoRastreio:
                 self.controle.registrar_envio()
                 medicao.portal_post += 1
 
-            dados = await self.adaptador.buscar([codigo_norm], reservar_envio=reservar_envio)
+            try:
+                dados = await self.adaptador.buscar(
+                    [codigo_norm], reservar_envio=reservar_envio
+                )
+            except RateLimitPortalError:
+                self.controle.registrar_429_portal()
+                raise
             try:
                 objeto = parse_resultado_single(dados, consultado_em=self.consultado_em())
             except PeriodoInvalidoError as exc:

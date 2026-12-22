@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,12 +15,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
+from app.config import Settings, get_settings
 from app.exceptions import (
     NaoAutorizadoError,
-    PortalIndisponivelError,
     RastreioError,
 )
-from app.logs import log_evento
+from app.logs import configurar_logs, log_evento
 from app.schemas import ErroResponse, ObjetoRastreio
 from app.service import MedicaoConsulta, ServicoRastreio
 
@@ -101,12 +102,33 @@ async def _handler_http(request: Request, exc: StarletteHTTPException) -> JSONRe
     return JSONResponse(status_code=exc.status_code, content=corpo.model_dump(), headers=headers)
 
 
+def criar_servico_padrao(settings: Settings | None = None) -> ServicoRastreio:
+    """Serviço real da instância: adaptador Chrome/CDP + cache + fila/pacing."""
+
+    from app.worker.portal import AdaptadorPortalCDP
+
+    settings_local = settings or get_settings()
+    return ServicoRastreio(
+        adaptador=AdaptadorPortalCDP(settings=settings_local),
+        settings=settings_local,
+    )
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    configurar_logs(get_settings().log_level)
+    yield
+    servico = getattr(app.state, "servico", None)
+    adaptador = getattr(servico, "adaptador", None) if servico is not None else None
+    if adaptador is not None and hasattr(adaptador, "fechar"):
+        await adaptador.fechar()
+
+
 def _obter_servico(request: Request) -> ServicoRastreio:
     servico = getattr(request.app.state, "servico", None)
     if servico is None:
-        raise PortalIndisponivelError(
-            status_code=503, retry_after=5, mensagem="Serviço de rastreio ainda não inicializado."
-        )
+        servico = criar_servico_padrao()
+        request.app.state.servico = servico
     return servico
 
 
@@ -134,6 +156,7 @@ def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
         title="rastreio-correios",
         version=__version__,
         description="API self-hosted para rastreio de objetos dos Correios.",
+        lifespan=_lifespan,
     )
     app.state.servico = servico
     app.middleware("http")(request_id_middleware)

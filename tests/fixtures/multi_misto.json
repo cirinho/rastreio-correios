@@ -1,0 +1,183 @@
+{
+ "transito": [
+  {
+   "data_prevista": "22/12/2026",
+   "cod_objeto": "JN 699 732 892 BR",
+   "cod_objeto_": "JN699732892BR",
+   "uf": "BA",
+   "cidade": "Porto Seguro",
+   "data_evento": {
+    "date": "2026-12-07 10:36:37.000000",
+    "timezone_type": 3,
+    "timezone": "America/Sao_Paulo"
+   },
+   "codEvento": "PO",
+   "tipoEvento": "09",
+   "descricao": "Objeto postado após o horário limite da unidade",
+   "primeiroNomeRecebedor": null,
+   "detalhe": "Sujeito a encaminhamento no próximo dia útil",
+   "codMcu": "",
+   "botoes": [],
+   "objeto": {
+    "codObjeto": "JN699732892BR",
+    "tipoPostal": {
+     "sigla": "JN",
+     "descricao": "MALA DIRETA BASICA/IMPRESSO NAO URGENTE",
+     "categoria": "MALA D BÁSICA/IMPRESS NÃO URG",
+     "tipo": "N"
+    },
+    "dtPrevista": "22/12/2026",
+    "modalidade": "V",
+    "eventos": [
+     {
+      "codigo": "PO",
+      "tipo": "09",
+      "dtHrCriado": {
+       "date": "2026-12-07 10:36:37.000000",
+       "timezone_type": 3,
+       "timezone": "America/Sao_Paulo"
+      },
+      "descricao": "Objeto postado após o horário limite da unidade",
+      "unidade": {
+       "nome": "",
+       "codSro": "45816970",
+       "codMcu": "",
+       "tipo": "Agência dos Correios",
+       "endereco": {
+        "identificacao": null,
+        "principal": null,
+        "numero": null,
+        "logradouro": null,
+        "complemento": null,
+        "bairro": null,
+        "cidade": "Porto Seguro",
+        "uf": "BA",
+        "codigoPostal": null,
+        "siglaPais": null
+       }
+      },
+      "unidadeDestino": null,
+      "comentario": "",
+      "icone": "novos/agencia-relogio-stroke.svg",
+      "descricaoFrontEnd": "Postado depois do horário",
+      "finalizador": "N",
+      "rota": "NORMAL",
+      "descricaoWeb": "POSTAGEM",
+      "detalhe": "Sujeito a encaminhamento no próximo dia útil",
+      "primeiroNomeRecebedor": null,
+      "dataLimiteRetirada": null,
+      "token": null,
+      "tokenBase64": null,
+      "destinatario": null,
+      "cached": true
+     }
+    ],
+    "situacao": "T",
+    "autoDeclaracao": false,
+    "encargoImportacao": false,
+    "percorridaCarteiro": false,
+    "bloqueioObjeto": false,
+    "arEletronico": false,
+    "arImagem": null,
+    "locker": false,
+    "atrasado": false,
+    "urlFaleComOsCorreios": "",
+    "temEventoEntrega": false,
+    "permiteVisualziarArEletronico": false
+   }
+  },
+  {
+   "data_prevista": "",
+   "cod_objeto": "AA 000 000 000 BR",
+   "cod_objeto_": "AA000000000BR",
+   "uf": "BR",
+   "cidade": "",
+   "data_evento": {
+    "date": "2026-12-10 21:02:00.000000",
+    "timezone_type": 3,
+    "timezone": "America/Sao_Paulo"
+   },
+   "codEvento": "EST",
+   "tipoEvento": "01",
+   "descricao": "Favor desconsiderar a informação anterior",
+   "primeiroNomeRecebedor": null,
+   "detalhe": "Gentileza aguardar a próxima atualização\r\n",
+   "codMcu": "",
+   "botoes": [],
+   "objeto": {
+    "codObjeto": "AA000000000BR",
+    "tipoPostal": {
+     "sigla": "AA",
+     "descricao": "ETIQUETA LOGICA SEDEX",
+     "categoria": "SEDEX",
+     "tipo": "N"
+    },
+    "dtPrevista": "",
+    "modalidade": "",
+    "eventos": [
+     {
+      "codigo": "EST",
+      "tipo": "01",
+      "dtHrCriado": {
+       "date": "2026-12-10 21:02:00.000000",
+       "timezone_type": 3,
+       "timezone": "America/Sao_Paulo"
+      },
+      "descricao": "Favor desconsiderar a informação anterior",
+      "unidade": {
+       "nome": "",
+       "codSro": "00000000",
+       "codMcu": "",
+       "tipo": "Unidade Administrativa",
+       "endereco": {
+        "identificacao": null,
+        "principal": null,
+        "numero": null,
+        "logradouro": null,
+        "complemento": null,
+        "bairro": null,
+        "cidade": "",
+        "uf": "BR",
+        "codigoPostal": null,
+        "siglaPais": null
+       }
+      },
+      "unidadeDestino": null,
+      "comentario": "",
+      "icone": "novos/balao-pontos-stroke.svg",
+      "descricaoFrontEnd": "EstornadoEvento errado",
+      "finalizador": "N",
+      "rota": "NORMAL",
+      "descricaoWeb": "FAVOR-DESCONSIDERAR-INFORMAÇÃO-ANTERIOR",
+      "detalhe": "Gentileza aguardar a próxima atualização\r\n",
+      "primeiroNomeRecebedor": null,
+      "dataLimiteRetirada": null,
+      "token": null,
+      "tokenBase64": null,
+      "destinatario": null,
+      "cached": true
+     }
+    ],
+    "situacao": "T",
+    "autoDeclaracao": false,
+    "encargoImportacao": false,
+    "percorridaCarteiro": false,
+    "bloqueioObjeto": false,
+    "arEletronico": false,
+    "arImagem": null,
+    "locker": false,
+    "atrasado": true,
+    "urlFaleComOsCorreios": "https://faleconosco.correios.com.br/faleconosco/app/index.php",
+    "temEventoEntrega": false,
+    "permiteVisualziarArEletronico": false
+   }
+  }
+ ],
+ "entregue": [],
+ "semRastro": [
+  {
+   "codigo": "JN267527695BR",
+   "mensagem": "SRO-012: Período inválido"
+  }
+ ]
+}

@@ -81,6 +81,18 @@ class RateLimitError(RastreioError):
     erro = "rate_limit"
 
 
+class RateLimitPortalError(RateLimitError):
+    """O portal respondeu HTTP 429: aciona o cooldown preventivo de 120 s."""
+
+    retry_after = 120
+
+    def __init__(self) -> None:
+        super().__init__(
+            retry_after=120,
+            detalhes={"origem": "portal_429", "retry_after_segundos": 120},
+        )
+
+
 class PortalIndisponivelError(RastreioError):
     status_code = 502
     erro = "portal_indisponivel"
