@@ -1,18 +1,27 @@
-"""Aplicação FastAPI do rastreio-correios: correlação e erros comuns."""
+"""Aplicação FastAPI do rastreio-correios."""
 
 from __future__ import annotations
 
+import logging
 import re
+import secrets
+import time
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
-from app.exceptions import RastreioError
-from app.schemas import ErroResponse
+from app.exceptions import (
+    NaoAutorizadoError,
+    PortalIndisponivelError,
+    RastreioError,
+)
+from app.logs import log_evento
+from app.schemas import ErroResponse, ObjetoRastreio
+from app.service import MedicaoConsulta, ServicoRastreio
 
 REQUEST_ID_HEADER = "X-Request-ID"
 _RE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -92,18 +101,83 @@ async def _handler_http(request: Request, exc: StarletteHTTPException) -> JSONRe
     return JSONResponse(status_code=exc.status_code, content=corpo.model_dump(), headers=headers)
 
 
-def criar_app() -> FastAPI:
-    """Cria a instância FastAPI com middleware e handlers de erro comuns."""
+def _obter_servico(request: Request) -> ServicoRastreio:
+    servico = getattr(request.app.state, "servico", None)
+    if servico is None:
+        raise PortalIndisponivelError(
+            status_code=503, retry_after=5, mensagem="Serviço de rastreio ainda não inicializado."
+        )
+    return servico
+
+
+def verificar_autorizacao(request: Request) -> None:
+    """Bearer opcional: se API_TOKEN está definido, valida antes de qualquer cache."""
+
+    servico = _obter_servico(request)
+    esperado = servico.settings.api_token.get_secret_value()
+    if not esperado:
+        return
+
+    header = request.headers.get("authorization", "")
+    partes = header.split(maxsplit=1)
+    if len(partes) != 2 or partes[0].lower() != "bearer":
+        raise NaoAutorizadoError()
+    apresentado = partes[1].strip()
+    if not secrets.compare_digest(apresentado.encode("utf-8"), esperado.encode("utf-8")):
+        raise NaoAutorizadoError()
+
+
+def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
+    """Cria a instância FastAPI com rotas, auth, middleware e handlers."""
 
     app = FastAPI(
         title="rastreio-correios",
         version=__version__,
         description="API self-hosted para rastreio de objetos dos Correios.",
     )
+    app.state.servico = servico
     app.middleware("http")(request_id_middleware)
     app.add_exception_handler(RastreioError, _handler_rastreio_error)
     app.add_exception_handler(RequestValidationError, _handler_validacao)
     app.add_exception_handler(StarletteHTTPException, _handler_http)
+
+    @app.get(
+        "/v1/rastreio/{codigo}",
+        response_model=ObjetoRastreio,
+        dependencies=[Depends(verificar_autorizacao)],
+    )
+    async def rastrear_individual(codigo: str, request: Request) -> ObjetoRastreio:
+        servico_local = _obter_servico(request)
+        medicao = MedicaoConsulta()
+        inicio = time.perf_counter()
+        status = 200
+        erro: str | None = None
+        try:
+            objeto = await servico_local.consultar_individual(codigo, medicao=medicao)
+        except RastreioError as exc:
+            status = exc.status_code
+            erro = exc.erro
+            raise
+        except Exception:
+            status = 500
+            erro = "erro_interno"
+            raise
+        finally:
+            log_evento(
+                "consulta_individual",
+                nivel=logging.INFO,
+                request_id=getattr(request.state, "request_id", None),
+                rota="/v1/rastreio/{codigo}",
+                codigos_qtd=1,
+                cache=medicao.cache,
+                portal_post=medicao.portal_post,
+                fila_ms=round(medicao.fila_ms, 1),
+                duration_ms=round((time.perf_counter() - inicio) * 1000, 1),
+                status_http=status,
+                erro=erro,
+            )
+        return objeto
+
     return app
 
 

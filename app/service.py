@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
+import time
 import unicodedata
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
-from app.exceptions import RateLimitError
+from app.config import Settings, get_settings
+from app.exceptions import (
+    CodigoInvalidoError,
+    PeriodoInvalidoError,
+    RateLimitError,
+)
 from app.schemas import ObjetoRastreio, PacingStatus
+from app.worker.parser import parse_resultado_single
+from app.worker.portal import AdaptadorPortal
 
 EstadoCache = Literal["miss", "positivo", "negativo"]
 
@@ -236,3 +246,96 @@ class ControleCapacidade:
             yield
         finally:
             self._lock.release()
+
+
+# ---------------------------------------------------------------------------
+# Serviço de rastreio (story 1.7)
+# ---------------------------------------------------------------------------
+
+_RE_SRO = re.compile(r"^[A-Z]{2}[0-9]{9}[A-Z]{2}$")
+
+
+def normalizar_codigo_sro(codigo: str) -> str:
+    """Aplica trim+upper e valida o formato SRO (`CodigoInvalidoError`)."""
+
+    normalizado = (codigo or "").strip().upper()
+    if not _RE_SRO.match(normalizado):
+        raise CodigoInvalidoError(detalhes={"codigo": codigo})
+    return normalizado
+
+
+@dataclass
+class MedicaoConsulta:
+    """Medições para os logs/OKRs de uma consulta."""
+
+    fila_ms: float = 0.0
+    cache: bool = False
+    portal_post: int = 0
+
+
+class ServicoRastreio:
+    """Orquestra cache, fila/pacing, adaptador e parser."""
+
+    def __init__(
+        self,
+        *,
+        adaptador: AdaptadorPortal,
+        settings: Settings | None = None,
+        cache: CacheRastreio | None = None,
+        controle: ControleCapacidade | None = None,
+        relogio: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.adaptador = adaptador
+        self._relogio = relogio or (lambda: datetime.now(timezone.utc))
+        self.cache = cache or CacheRastreio(
+            ttl_min=self.settings.cache_ttl_min,
+            ttl_neg_min=self.settings.cache_neg_ttl_min,
+            relogio=self._relogio,
+        )
+        self.controle = controle or ControleCapacidade(
+            queue_max_size=self.settings.queue_max_size,
+            queue_timeout_sec=self.settings.queue_timeout_sec,
+            pace_max=self.settings.pace_max,
+            pace_window_min=self.settings.pace_window_min,
+            relogio=self._relogio,
+        )
+
+    def consultado_em(self) -> str:
+        fuso = ZoneInfo(self.settings.tz)
+        return self._relogio().astimezone(fuso).isoformat(timespec="seconds")
+
+    async def consultar_individual(
+        self,
+        codigo: str,
+        *,
+        medicao: MedicaoConsulta | None = None,
+    ) -> ObjetoRastreio:
+        medicao = medicao if medicao is not None else MedicaoConsulta()
+        codigo_norm = normalizar_codigo_sro(codigo)
+
+        resposta = self.cache.obter(codigo_norm)
+        if resposta.estado == "positivo":
+            medicao.cache = True
+            assert resposta.objeto is not None
+            return resposta.objeto
+        if resposta.estado == "negativo":
+            medicao.cache = True
+            raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm})
+
+        inicio_fila = time.perf_counter()
+        async with self.controle.adquirir():
+            medicao.fila_ms = (time.perf_counter() - inicio_fila) * 1000
+
+            def reservar_envio() -> None:
+                self.controle.registrar_envio()
+                medicao.portal_post += 1
+
+            dados = await self.adaptador.buscar([codigo_norm], reservar_envio=reservar_envio)
+            try:
+                objeto = parse_resultado_single(dados, consultado_em=self.consultado_em())
+            except PeriodoInvalidoError as exc:
+                self.cache.armazenar_negativo(codigo_norm)
+                raise PeriodoInvalidoError(detalhes={"codigo": codigo_norm}) from exc
+            self.cache.armazenar(codigo_norm, objeto)
+            return objeto

@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings>=2.10",
     "httpx>=0.28",
     "websockets>=14.0",
+    "tzdata>=2024.1",
 ]
 
 [dependency-groups]
