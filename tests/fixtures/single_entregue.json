@@ -1,0 +1,109 @@
+{
+  "codObjeto": "JN123456789BR",
+  "tipoPostal": {
+    "sigla": "JN",
+    "descricao": "MALA DIRETA BASICA/IMPRESSO NAO URGENTE",
+    "categoria": "MALA D BÁSICA/IMPRESS NÃO URG",
+    "tipo": "N"
+  },
+  "dtPrevista": "22/12/2026",
+  "modalidade": "",
+  "eventos": [
+    {
+      "codigo": "PO",
+      "tipo": "01",
+      "dtHrCriado": {
+        "date": "2026-12-07 10:36:37.000000",
+        "timezone_type": 3,
+        "timezone": "America/Sao_Paulo"
+      },
+      "descricao": "Objeto postado após o horário limite da unidade",
+      "unidade": {
+        "nome": "",
+        "codSro": "45816970",
+        "codMcu": "",
+        "tipo": "Agência dos Correios",
+        "endereco": {
+          "identificacao": null,
+          "principal": null,
+          "numero": null,
+          "logradouro": null,
+          "complemento": null,
+          "bairro": null,
+          "cidade": "Salvador",
+          "uf": "BA",
+          "codigoPostal": null,
+          "siglaPais": null
+        }
+      },
+      "unidadeDestino": null,
+      "comentario": "",
+      "icone": "novos/balao-pontos-stroke.svg",
+      "descricaoFrontEnd": "EstornadoEvento errado",
+      "finalizador": "N",
+      "rota": "NORMAL",
+      "descricaoWeb": "FAVOR-DESCONSIDERAR-INFORMAÇÃO-ANTERIOR",
+      "detalhe": "Sujeito a encaminhamento no próximo dia útil\r\n",
+      "primeiroNomeRecebedor": null,
+      "dataLimiteRetirada": null,
+      "token": null,
+      "tokenBase64": null,
+      "destinatario": null,
+      "cached": true
+    },
+    {
+      "codigo": "BD",
+      "tipo": "01",
+      "dtHrCriado": {
+        "date": "2026-12-08 15:20:00.000000",
+        "timezone_type": 3,
+        "timezone": "America/Sao_Paulo"
+      },
+      "descricao": "Objeto entregue ao destinatário",
+      "unidade": {
+        "nome": "Unidade de Distribuição",
+        "codSro": "12345679",
+        "codMcu": "",
+        "tipo": "Unidade Operacional",
+        "endereco": {
+          "identificacao": null,
+          "principal": null,
+          "numero": null,
+          "logradouro": null,
+          "complemento": null,
+          "bairro": null,
+          "cidade": "Salvador",
+          "uf": "BA",
+          "codigoPostal": null,
+          "siglaPais": null
+        }
+      },
+      "unidadeDestino": null,
+      "comentario": "",
+      "icone": "novos/balao-pontos-stroke.svg",
+      "descricaoFrontEnd": "EstornadoEvento errado",
+      "finalizador": "N",
+      "rota": "NORMAL",
+      "descricaoWeb": "FAVOR-DESCONSIDERAR-INFORMAÇÃO-ANTERIOR",
+      "detalhe": "",
+      "primeiroNomeRecebedor": null,
+      "dataLimiteRetirada": null,
+      "token": null,
+      "tokenBase64": null,
+      "destinatario": null,
+      "cached": true
+    }
+  ],
+  "situacao": "E",
+  "autoDeclaracao": false,
+  "encargoImportacao": false,
+  "percorridaCarteiro": false,
+  "bloqueioObjeto": false,
+  "arEletronico": false,
+  "arImagem": null,
+  "locker": false,
+  "atrasado": false,
+  "urlFaleComOsCorreios": "https://faleconosco.correios.com.br/faleconosco/app/index.php",
+  "temEventoEntrega": false,
+  "permiteVisualziarArEletronico": false
+}
