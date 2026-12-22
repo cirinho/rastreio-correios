@@ -1,0 +1,162 @@
+# rastreio-correios
+
+API REST para rastrear objetos dos Correios pelo **portal oficial**
+(`rastreamento.correios.com.br`), usando **Chrome real** (headed sob Xvfb, controlado via CDP)
+para passar pelo Cloudflare Turnstile — sem serviço de terceiros e sem API paga.
+
+> **Status:** em construção.
+>
+> Desenvolvido com auxílio do modelo DeepSeek V4.1 Flash.
+>
+> Projeto independente, sem vínculo com os Correios.
+
+## Como funciona
+
+```text
+cliente ──HTTP──► API (FastAPI)
+                    │
+                    ├─ valida o código (2 letras + 9 dígitos + 2 letras)
+                    ├─ cache (TTL) ──► resposta
+                    └─ fila (1 consulta por vez, pacing 8/10 min)
+                          │
+                          ▼
+                Chrome headed (Xvfb, CDP porta fixa 9333)
+                          │  GET  /app/index.php        (sessão + csrf + Turnstile)
+                          │  POST /app/resultado.php    (1 código)
+                          │  POST /app/rastroMulti.php  (2..20 códigos)
+                          ▼
+                    JSON dos Correios
+                          │
+                  parser + normalização
+                          ▼
+                     resposta JSON
+```
+
+1. **Entrada** — `GET /v1/rastreio/{codigo}` (1 objeto) ou `POST /v1/rastreio` com
+   `{"codigos": [...]}` (2 a 20 objetos → **um único token Turnstile**).
+2. **Validação** — formato SRO (`AA123456789BR`) e limite de 20 códigos por lote.
+3. **Cache** — resultado repetido dentro do TTL é devolvido sem consultar o portal
+   (padrão 60 min; 30 min se o último evento é "saiu para entrega").
+4. **Fila e pacing** — um Chrome, uma consulta por vez; janela deslizante limita a
+   **8 consultas/10 min** por IP de saída (acima de ~10/10 min o portal passa a responder
+   `429`). Em `429`, backoff.
+5. **Sessão do portal** — o Chrome mantém um perfil persistente e a `index.php` carregada:
+   - espera o campo `cf-turnstile-response` ficar não vazio (widget invisível; se aparecer
+     checkbox, clica nele);
+   - preenche `#objeto`, dispara a consulta e **captura a resposta** de `resultado.php`
+     ou `rastroMulti.php`;
+   - se o POST voltar `403 "Não foi possível validar a solicitação. Atualize a página."`
+     (CSRF expirado — ~25 min), recarrega a página, espera token novo e repete;
+   - depois de cada consulta o portal chama `renovarTurnstile()`; a fila aguarda o token novo.
+6. **Parser** — normaliza os dois formatos do portal:
+   - single: `codObjeto`, `tipoPostal`, `situacao`, `dtPrevista`, `atrasado`, `eventos[]`;
+   - multi: `transito[]`, `entregue[]`, `semRastro[]` (cada item = resumo + `objeto` aninhado).
+7. **Erros do portal** — `Período inválido` (no lote: `SRO-012: Período inválido`) significa
+   objeto **fora dos 180 dias** de histórico do portal (FAQ dos Correios) → `404 periodo_invalido`,
+   sem retry.
+
+## API
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/health` | health check (API + Chrome) |
+| `GET` | `/v1/rastreio/{codigo}` | rastreia um objeto |
+| `POST` | `/v1/rastreio` | rastreia 2–20 objetos (1 token Turnstile) |
+
+### Exemplo
+
+```bash
+curl -s http://localhost:8000/v1/rastreio/JN123456789BR | jq
+```
+
+```json
+{
+  "codigo": "JN123456789BR",
+  "tipo": "MALA DIRETA BASICA/IMPRESSO NAO URGENTE",
+  "categoria": "MALA D BÁSICA/IMPRESS NÃO URG",
+  "situacao": "T",
+  "atrasado": false,
+  "previsao_entrega": "22/12/2026",
+  "consultado_em": "2026-12-22T13:36:48-03:00",
+  "cache": false,
+  "eventos": [
+    {
+      "data": "07/12/2026",
+      "hora": "10:36",
+      "codigo": "PO",
+      "tipo": "09",
+      "descricao": "Objeto postado após o horário limite da unidade",
+      "detalhe": "Sujeito a encaminhamento no próximo dia útil",
+      "local": "Salvador",
+      "uf": "BA",
+      "unidade": "Agência dos Correios"
+    }
+  ]
+}
+```
+
+### Erros
+
+| HTTP | `erro` | Significado |
+|---|---|---|
+| `422` | `codigo_invalido` | formato fora do padrão SRO |
+| `404` | `periodo_invalido` | objeto fora dos 180 dias do portal |
+| `429` | `rate_limit` | cota de saída (pacing) ou de entrada |
+| `502` / `503` | `portal_indisponivel` / `desafio_falhou` | portal fora / Turnstile não concluiu |
+
+## Configuração
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `API_TOKEN` | *(vazio)* | Bearer token; se vazio, sem auth |
+| `PORT` | `8000` | porta da API |
+| `CACHE_TTL_MIN` | `60` | TTL do cache (30 quando "saiu para entrega") |
+| `PACE_MAX` / `PACE_WINDOW_MIN` | `8` / `10` | teto de consultas ao portal por janela |
+| `CHROME_CDP_URL` | `http://127.0.0.1:9333` | porta de debug do Chrome (fixa) |
+| `TZ` | `America/Sao_Paulo` | fuso dos horários exibidos |
+
+## Requisitos
+
+- **Saída IPv6** no host/container: o host do desafio Turnstile é IPv6-only.
+- Docker (recomendado) ou Chrome/Chromium + Xvfb + Python 3.12.
+
+## Docker (planejado)
+
+```bash
+docker run -d --name rastreio-correios -p 8000:8000 \
+  -e API_TOKEN=seu-token ghcr.io/cirinho/rastreio-correios:latest
+```
+
+A imagem traz `python:3.12-slim` + Google Chrome + Xvfb; o entrypoint sobe o Xvfb, o
+Chrome (porta fixa 9333) e o uvicorn.
+
+## Desenvolvimento
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```
+Estrutura prevista:
+
+```text
+app/
+  main.py          # FastAPI (rotas /health, /v1/rastreio)
+  config.py
+  schemas.py
+  service.py       # cache + fila + pacing
+  worker/
+    portal.py      # Chrome/CDP: Turnstile, CSRF, POST
+    parser.py      # resultado.php / rastroMulti.php -> JSON normalizado
+tests/
+  fixtures/        # respostas reais capturadas
+```
+
+## Uso responsável
+
+Consulta apenas dados públicos do portal, em volume baixo (fila + cache + pacing).
+Não use para varredura em massa. A responsabilidade pelo uso é de quem opera.
+
+## Licença
+
+[MIT](LICENSE) — use, copie, modifique, distribua e venda, mantendo o aviso de copyright.
