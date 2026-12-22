@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -20,8 +20,15 @@ from app.exceptions import (
     NaoAutorizadoError,
     RastreioError,
 )
+from app.health import sondar_navegador
 from app.logs import configurar_logs, log_evento
-from app.schemas import ErroResponse, LoteRastreio, LoteRequest, ObjetoRastreio
+from app.schemas import (
+    ErroResponse,
+    HealthStatus,
+    LoteRastreio,
+    LoteRequest,
+    ObjetoRastreio,
+)
 from app.service import MedicaoConsulta, ServicoRastreio
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -149,7 +156,7 @@ def verificar_autorizacao(request: Request) -> None:
         raise NaoAutorizadoError()
 
 
-def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
+def criar_app(servico: ServicoRastreio | None = None, sonda_chrome=None) -> FastAPI:
     """Cria a instância FastAPI com rotas, auth, middleware e handlers."""
 
     app = FastAPI(
@@ -159,10 +166,27 @@ def criar_app(servico: ServicoRastreio | None = None) -> FastAPI:
         lifespan=_lifespan,
     )
     app.state.servico = servico
+    app.state.sonda_chrome = sonda_chrome or sondar_navegador
     app.middleware("http")(request_id_middleware)
     app.add_exception_handler(RastreioError, _handler_rastreio_error)
     app.add_exception_handler(RequestValidationError, _handler_validacao)
     app.add_exception_handler(StarletteHTTPException, _handler_http)
+
+    @app.get("/health", response_model=HealthStatus)
+    async def health(request: Request, response: Response) -> HealthStatus:
+        servico_local = _obter_servico(request)
+        estado = await request.app.state.sonda_chrome(servico_local.settings.chrome_cdp_url)
+        payload = HealthStatus(
+            status="ok" if estado.chrome_conectado else "degradado",
+            versao=__version__,
+            chrome_conectado=estado.chrome_conectado,
+            sessao_portal_pronta=estado.sessao_portal_pronta,
+            fila_aguardando=servico_local.controle.fila_aguardando,
+            pacing=servico_local.controle.pacing_status(),
+        )
+        if not estado.chrome_conectado:
+            response.status_code = 503
+        return payload
 
     @app.get(
         "/v1/rastreio/{codigo}",

@@ -120,36 +120,60 @@ curl -s http://localhost:8000/v1/rastreio/JN123456789BR | jq
 - **Saída IPv6** no host/container: o host do desafio Turnstile é IPv6-only.
 - Docker (recomendado) ou Chrome/Chromium + Xvfb + Python 3.12.
 
-## Docker (planejado)
+## Docker
+
+Build local (um comando):
+
+```bash
+docker build -t rastreio-correios:local .
+```
+
+Execução (uma réplica, `shm_size` de 512m, perfil do Chrome persistente):
 
 ```bash
 docker run -d --name rastreio-correios -p 8000:8000 \
-  -e API_TOKEN=seu-token ghcr.io/cirinho/rastreio-correios:latest
+  --shm-size=512m \
+  -v rastreio-chrome:/data/chrome-profile \
+  -e API_TOKEN=seu-token \
+  rastreio-correios:local
 ```
 
-A imagem traz `python:3.12-slim` + Google Chrome + Xvfb; o entrypoint sobe o Xvfb, o
-Chrome (porta fixa 9333) e o uvicorn.
+- **`--shm-size=512m`** é obrigatório para o Chrome não cair por falta de `/dev/shm`.
+- A imagem traz `python:3.12-slim` + Google Chrome + Xvfb + `tini`; o entrypoint sobe o Xvfb,
+  o Chrome (`127.0.0.1:9333`, headed) e o uvicorn com supervisão (se Xvfb/Chrome/API cair, o
+  container encerra e o Swarm/Portainer reinicia).
+- `CHROME_NO_SANDBOX=true` é o padrão (adiciona `--no-sandbox`); pode desligar com
+  `-e CHROME_NO_SANDBOX=false` quando o kernel permitir sandbox.
+- `HEALTHCHECK` do Docker chama `GET /health` (HTTP 503 quando o CDP não responde).
+- Em Swarm/Portainer: `replicas: 1` por IP de saída (a fila e a janela 8/10 min são em memória)
+  e volume persistente em `/data/chrome-profile`.
+- Publicação no `ghcr.io/cirinho/rastreio-correios` é decisão de implantação (OQ-4).
 
 ## Desenvolvimento
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-pytest
+uv sync --python 3.12
+uv run pytest
 ```
-Estrutura prevista:
+
+Estrutura:
 
 ```text
 app/
-  main.py          # FastAPI (rotas /health, /v1/rastreio)
-  config.py
-  schemas.py
-  service.py       # cache + fila + pacing
+  main.py          # FastAPI (rotas /health, /v1/rastreio) + auth + handlers
+  config.py        # Settings (env, defaults da v1)
+  schemas.py       # contratos Pydantic
+  exceptions.py    # erros de domínio 1:1 com status HTTP
+  service.py       # cache, fila FIFO, pacing, lote
+  health.py        # sonda CDP local do /health
   worker/
-    portal.py      # Chrome/CDP: Turnstile, CSRF, POST
+    portal.py      # Chrome/CDP: Turnstile, CSRF, POST, 403->reload->retry
+    cdp.py         # cliente WebSocket CDP
     parser.py      # resultado.php / rastroMulti.php -> JSON normalizado
+docker/
+  entrypoint.sh    # Xvfb + Chrome + uvicorn supervisionados
 tests/
-  fixtures/        # respostas reais capturadas
+  fixtures/        # respostas capturadas do portal
 ```
 
 ## Uso responsável
