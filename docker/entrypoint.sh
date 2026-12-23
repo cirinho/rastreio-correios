@@ -50,6 +50,7 @@ CHROME_FLAGS=(
   "--no-first-run"
   "--no-default-browser-check"
   "--disable-translate"
+  "--disable-dev-shm-usage"
   "--enable-unsafe-swiftshader"
   "--window-size=1280,800"
   "about:blank"

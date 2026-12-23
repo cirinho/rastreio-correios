@@ -32,6 +32,9 @@ docker build -t rastreio-correios:local . \
   `-e CHROME_NO_SANDBOX=false` (requer kernel com user namespaces).
 - O container roda como usuário não-root `appuser`; em bind mount, garanta escrita em
   `/data/chrome-profile` para esse usuário (volume nomeado já herda a permissão da imagem).
+- O Chrome recebe `--disable-dev-shm-usage`; com isso a API funciona também com o
+  `/dev/shm` padrão de 64 MB (caso em que `shm_size` não é aplicado, como no stack deploy).
+  `--shm-size=512m` segue recomendado no `docker run` standalone.
 
 ## 3. Verificação (UJ-3)
 
@@ -59,35 +62,57 @@ primeira consulta abrir `/app/index.php`. O critério de `200` é `chrome_conect
 
 ## 4. Docker Swarm / Portainer (BrLink)
 
-Stack sugerida (`shm_size: 512m`, segredo via arquivo, réplica única):
+Manifesto de referência (segredo via Docker secret, réplica única, rede `host` do Swarm
+para saída IPv6):
 
 ```yaml
 version: "3.8"
 services:
   rastreio-correios:
-    image: rastreio-correios:local   # ou ghcr.io/cirinho/rastreio-correios:<tag> (OQ-4)
-    ports:
-      - "8000:8000"
+    image: rastreio-correios:0.1.0   # ou ghcr.io/cirinho/rastreio-correios:<tag> (OQ-4)
+    networks:
+      hostnet: {}                     # rede Swarm `host` (driver host, IPv6 do nó)
     environment:
       API_TOKEN_FILE: /run/secrets/rastreio_api_token
+      PORT: "18000"                   # 8000 já é publicada pelo whisper no nó hermes
+      CHROME_CDP_PORT: "19333"
+      CHROME_CDP_URL: http://127.0.0.1:19333
       CHROME_NO_SANDBOX: "true"
-      TZ: America/Sao_Paulo
+      CHROME_USER_DATA_DIR: /data/chrome-profile
+      TZ: America/Bahia
     secrets:
       - rastreio_api_token
     volumes:
-      - chrome-profile:/data/chrome-profile
-    shm_size: 512m
+      - chrome_profile:/data/chrome-profile
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:18000/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
     deploy:
+      mode: replicated
       replicas: 1
+      placement:
+        constraints:
+          - node.hostname == hermes
       resources:
         limits:
+          cpus: "2.0"
           memory: 1024M
         reservations:
+          cpus: "0.25"
           memory: 512M
       restart_policy:
-        condition: any
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
 volumes:
-  chrome-profile:
+  chrome_profile:
+networks:
+  hostnet:
+    external: true
+    name: host
 secrets:
   rastreio_api_token:
     external: true
@@ -99,18 +124,38 @@ Criar o segredo antes do deploy (nunca no repositório):
 printf '%s' 'troque-este-token' | docker secret create rastreio_api_token -
 ```
 
-Notas para o Swarm:
+Notas para o Swarm (verificadas em 23/12/2026 no Portainer 2.45.5 / Swarm da BrLink):
 
 - **`replicas: 1` fixo** por IP de saída; nunca escale para `> 1` no mesmo NAT/IPv6, pois
   as instâncias não compartilham fila nem o contador `8/10 min`.
-- **IPv6 no Swarm**: a rede `overlay` padrão pode não rotear IPv6 externo. Se o teste do
-  item 3 falhar, publique o serviço em rede bridge dual-stack (`enable_ipv6: true`) ou
-  `mode: host`/gateway IPv6 do nó — decisão de infraestrutura registrada em **OQ-4**.
-- Se o orquestrador não aplicar `shm_size`, monte `tmpfs` de 512 MB em `/dev/shm`.
+- **`network_mode: host` é ignorado pelo stack deploy** (o serviço cai na rede default
+  IPv4-only). Para a task usar a pilha de rede do nó — e ter IPv6 de saída para o
+  Turnstile — referencie a rede externa `host` (driver `host`, scope `swarm`):
+  `networks: {hostnet: {external: true, name: host}}` no topo e `networks: {hostnet: {}}`
+  no serviço. Overlay com `enable_ipv6: true` não anexou neste Swarm
+  (`context deadline exceeded`).
+- **`shm_size` também é ignorado pelo stack deploy** (o container fica com 64 MB em
+  `/dev/shm`). A imagem inicia o Chrome com `--disable-dev-shm-usage`; no `docker run`
+  standalone, `--shm-size=512m` continua recomendado.
+- **Porta no nó hermes**: 8000 já é publicada pelo `whisper`; use `PORT=18000` e aponte o
+  túnel para `http://10.1.1.5:18000`. A CDP fica em `127.0.0.1:19333` (`DISPLAY=:98`)
+  para não colidir com o Chrome residual de diagnóstico na 9333 do host.
 - `CHROME_USER_DATA_DIR=/data/chrome-profile` é persistido no volume para manter cookies
   e a reputação do Turnstile entre reinícios.
 - Saúde em rede interna: o proxy reverso pode consumir `/health` (sem Bearer); restringir
   a exposição pública do healthcheck é parte da **OQ-4**.
+
+### 4.1 Implantação de teste na BrLink (23/12/2026)
+
+| Item | Valor |
+|---|---|
+| Stack Portainer | **62** `rastreio-correios` (`Status=1`), 1/1 no nó `hermes` |
+| URL pública | `https://rastreio.brlink.org` (rota do Cloudflare Tunnel `Docker_Swarm` → `http://10.1.1.5:18000`) |
+| Imagem | `rastreio-correios:0.1.0` local no nó hermes (GHCR pendente — OQ-4) |
+| Segredo | Docker secret `rastreio_correios_api_token` (reaproveita o Bearer da stack antiga) |
+| Stack antiga | 60 `correios_rastreamento` **parada** (`Status=2`, sem serviço); registro e YAML preservados |
+| IPv6 | `curl -6 https://challenges.cloudflare.com` dentro do container = 200 |
+| Consulta real | `GET /v1/rastreio/AA000000000BR` = 200 em 9,8 s (1 evento, `cache=false`); 2ª chamada em 0,22 s com `cache=true` |
 
 ## 5. Segredos e segurança
 
@@ -121,8 +166,8 @@ Notas para o Swarm:
   e da validação de entrada; `/health`, `/docs` e `/openapi.json` permanecem abertos.
 - Logs sono JSON e nunca incluem `API_TOKEN`, cookies, `csrf_token` ou
   `cf-turnstile-response`.
-- Mantenha o CDP (`9333`) restrito ao container; publique apenas a porta da API atrás do
-  proxy reverso/TLS.
+- Mantenha a CDP (`9333` por padrão; `19333` na stack BrLink) restrita ao host/container;
+  publique apenas a porta da API atrás do proxy reverso/TLS.
 
 ## 6. Observabilidade (logs JSON em stdout)
 
@@ -142,7 +187,7 @@ Cada requisição emite uma linha JSON em `stdout` com:
 
 | ID | Pendência | O que falta decidir |
 |---|---|---|
-| **OQ-4** | Implantação e limites | Publicação da imagem no GHCR (`ghcr.io/cirinho/rastreio-correios`), limite total de memória da instância e política de acesso ao `/health` na rede. |
+| **OQ-4** | Implantação e limites | Publicação da imagem no GHCR (`ghcr.io/cirinho/rastreio-correios`; o token `gh` atual não tem `write:packages` — push negado em 23/12/2026), limite total de memória da instância e política de acesso ao `/health` na rede. |
 | **OQ-5** | Critérios de liberação | Faixas, amostra mínima e janela de observação dos logs para declarar a v1 liberada frente a OKR-1..OKR-3. |
 
 Até OQ-4 ser resolvida, use `rastreio-correios:local` construída no próprio host.
