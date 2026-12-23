@@ -202,3 +202,40 @@ Não use para varredura em massa. A responsabilidade pelo uso é de quem opera.
 ## Licença
 
 [MIT](LICENSE) — use, copie, modifique, distribua e venda, mantendo o aviso de copyright.
+
+## Inicializando com `run.sh`
+
+Modo mais simples para subir o sistema em Docker local:
+
+1. Na raiz do repositório, execute:
+
+   ```bash
+   ./run.sh
+   ```
+
+2. Na primeira execução o script prepara tudo sozinho:
+   - cria o `.env.example` (chave `API_TOKEN=`) se não existir;
+   - copia o `.env.example` para `.env` se `.env` não existir;
+   - gera o token automaticamente com `openssl rand -hex 32` e grava em `.env`
+     **sem exibi-lo no terminal** (nada de token em histórico de shell).
+
+3. O script pergunta se a API deve subir na porta padrão `8000` — responda `n`
+   para escolher outra porta — e inicia o container `rastreio-correios`.
+
+   Flags: `./run.sh --build` força o rebuild da imagem; `./run.sh --help`
+   mostra as opções.
+
+4. Para consumir a API sem expor o token no histórico:
+
+   ```bash
+   source .env
+   curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/v1/rastreio/AA123456789BR
+   ```
+
+   Os docs interativos ficam em `http://localhost:8000/docs` (botão **Authorize**).
+
+Alternativa manual ao token automático:
+
+```bash
+openssl rand -hex 32   # cole o resultado em API_TOKEN= no .env
+```
