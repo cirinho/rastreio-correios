@@ -1,0 +1,82 @@
+# =============================================================================
+# Exemplo de stack Docker Swarm — rastreio-correios
+# =============================================================================
+# Uma única réplica (INV-2): fila e janela de 8/10 min são em memória.
+# A rede externa `host` (driver host, escopo swarm) dá saída IPv6 da pilha do
+# nó para o Turnstile; a API escuta em PORT e o CDP fica em 127.0.0.1.
+# O segredo externo deve existir no Swarm antes do deploy e ser referenciado
+# pelo nome em API_TOKEN_FILE; nenhum valor de token fica neste arquivo.
+# Ajuste `image`, `node.hostname`, portas e nomes de volume/segredo ao ambiente.
+# =============================================================================
+
+version: "3.8"
+
+services:
+  rastreio-correios:
+    image: rastreio-correios:0.1.0
+    networks:
+      hostnet: {}
+    environment:
+      API_TOKEN_FILE: /run/secrets/rastreio_correios_api_token
+      PORT: "18000"
+      DISPLAY: ":98"
+      CHROME_CDP_PORT: "19333"
+      CHROME_CDP_URL: http://127.0.0.1:19333
+      CHROME_USER_DATA_DIR: /data/chrome-profile
+      CHROME_NO_SANDBOX: "true"
+      TZ: America/Bahia
+      LOG_LEVEL: INFO
+    secrets:
+      - rastreio_correios_api_token
+    volumes:
+      - chrome_profile:/data/chrome-profile
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:18000/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    stop_grace_period: 20s
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == hermes
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: stop-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  chrome_profile:
+
+networks:
+  hostnet:
+    external: true
+    name: host
+
+secrets:
+  rastreio_correios_api_token:
+    external: true

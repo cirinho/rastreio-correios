@@ -8,7 +8,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     TZ=America/Sao_Paulo \
     DISPLAY=:99 \
-    CHROME_CDP_URL=http://127.0.0.1:9333 \
     CHROME_USER_DATA_DIR=/data/chrome-profile \
     CHROME_NO_SANDBOX=true
 

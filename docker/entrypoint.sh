@@ -8,6 +8,13 @@ CHROME_USER_DATA_DIR="${CHROME_USER_DATA_DIR:-/data/chrome-profile}"
 CHROME_NO_SANDBOX="${CHROME_NO_SANDBOX:-true}"
 APP_DIR="/app"
 
+# Mantém CHROME_CDP_URL coerente com CHROME_CDP_PORT quando a URL não vier
+# explicitamente do ambiente (ex.: stack usando apenas CHROME_CDP_PORT=19333).
+if [ -z "${CHROME_CDP_URL:-}" ]; then
+  CHROME_CDP_URL="http://127.0.0.1:${CHROME_CDP_PORT}"
+fi
+export CHROME_CDP_URL
+
 API_PID=""
 CHROME_PID=""
 XVFB_PID=""

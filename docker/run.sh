@@ -3,7 +3,7 @@
 # O token Bearer é gerado automaticamente se estiver vazio, sem nunca ser exibido.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 ENV_EXAMPLE=".env.example"
@@ -12,25 +12,46 @@ IMAGE="rastreio-correios:local"
 CONTAINER="rastreio-correios"
 VOLUME="rastreio-chrome"
 DEFAULT_PORT=8000
+DOCKERFILE="docker/Dockerfile"
 
 BUILD=0
 HELP=0
+PORT_ARG=""
+ASSUME_YES=0
 
 usage() {
   cat <<EOF
-Uso: ./run.sh [opções]
+Uso: ./docker/run.sh [opções]
 
 Opções:
-  --build   Força o rebuild da imagem Docker
-  --help    Mostra esta ajuda
+  --build         Força o rebuild da imagem Docker
+  --port <porta>  Porta da API no host (1-65535; padrão ${DEFAULT_PORT})
+  -y, --yes       Não pergunta a porta; usa a padrão (ou --port)
+  --help          Mostra esta ajuda
 EOF
 }
 
-for arg in "$@"; do
-  case "$arg" in
-    --build) BUILD=1 ;;
-    --help) HELP=1 ;;
-    *) echo "Argumento desconhecido: $arg" >&2; exit 1 ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --build) BUILD=1; shift ;;
+    --help|-h) HELP=1; shift ;;
+    --port)
+      [ "$#" -ge 2 ] || { echo "Erro: --port exige um número." >&2; exit 1; }
+      case "$2" in
+        ''|*[!0-9]*)
+          echo "Erro: porta inválida em --port: use um inteiro entre 1 e 65535." >&2
+          exit 1
+          ;;
+      esac
+      if [ "${#2}" -gt 5 ] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
+        echo "Erro: porta inválida em --port: use um inteiro entre 1 e 65535." >&2
+        exit 1
+      fi
+      PORT_ARG="$2"
+      shift 2
+      ;;
+    -y|--yes) ASSUME_YES=1; shift ;;
+    *) echo "Argumento desconhecido: $1" >&2; exit 1 ;;
   esac
 done
 
@@ -49,30 +70,15 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-# 1) Garante o .env.example (chave API_TOKEN).
-if [ ! -f "$ENV_EXAMPLE" ]; then
-  cat >"$ENV_EXAMPLE" <<'EOF'
-# Copie para .env (o run.sh faz isso automaticamente se .env não existir):
-#   cp .env.example .env
-#
-# Token Bearer opcional na API:
-# - vazio: as rotas /v1/rastreio* ficam sem autenticação;
-# - preenchido: as rotas passam a exigir Authorization: Bearer <token>.
-# O run.sh gera um token automaticamente (openssl rand -hex 32) se estiver vazio.
-API_TOKEN=
+if ! command -v curl >/dev/null 2>&1; then
+  echo "Erro: curl não encontrado no PATH; ele é necessário para validar /health e a saída IPv6." >&2
+  exit 1
+fi
 
-# Opcionais (padrões da API):
-# CACHE_TTL_MIN=60
-# CACHE_NEG_TTL_MIN=15
-# PACE_MAX=8
-# PACE_WINDOW_MIN=10
-# QUEUE_MAX_SIZE=16
-# QUEUE_TIMEOUT_SEC=25
-# TURNSTILE_TIMEOUT_SEC=12
-# LOG_LEVEL=INFO
-# TZ=America/Sao_Paulo
-EOF
-  echo "Criado $ENV_EXAMPLE (chave API_TOKEN)."
+# 1) Exige o .env.example na raiz como única fonte das variáveis.
+if [ ! -f "$ENV_EXAMPLE" ]; then
+  echo "Erro: $ENV_EXAMPLE não encontrado na raiz do repositório." >&2
+  exit 1
 fi
 
 # 2) Garante o .env a partir do exemplo.
@@ -100,29 +106,40 @@ gerar_token() {
   echo "Token gerado e salvo em $ENV_FILE (valor não exibido)."
 }
 
-if ! grep -q '^API_TOKEN=[^[:space:]]' "$ENV_FILE"; then
+if ! grep -q '^API_TOKEN=[^[:space:]]' "$ENV_FILE" \
+  && ! grep -q '^API_TOKEN_FILE=[^[:space:]]' "$ENV_FILE"; then
   gerar_token
 fi
 
-# 4) Porta: padrão 8000 ou custom.
+# 4) Porta: padrão 8000, --port ou pergunta interativa.
 porta="$DEFAULT_PORT"
-read -r -p "Usar a porta padrão ${DEFAULT_PORT}? [Y/n] " resposta
-case "${resposta:-}" in
-  [Nn]*)
-    while true; do
-      read -r -p "Qual porta usar? " porta
-      if [[ "$porta" =~ ^[0-9]+$ ]] && [ "$porta" -ge 1 ] && [ "$porta" -le 65535 ]; then
-        break
-      fi
-      echo "Porta inválida: use um inteiro entre 1 e 65535." >&2
-    done
-    ;;
-esac
+if [ -n "$PORT_ARG" ]; then
+  porta="$PORT_ARG"
+elif [ "$ASSUME_YES" != "1" ]; then
+  if ! read -r -p "Usar a porta padrão ${DEFAULT_PORT}? [Y/n] " resposta; then
+    echo "Erro: entrada interrompida; use --yes ou --port." >&2
+    exit 1
+  fi
+  case "${resposta:-}" in
+    [Nn]*)
+      while true; do
+        if ! read -r -p "Qual porta usar? " porta; then
+          echo "Erro: entrada interrompida." >&2
+          exit 1
+        fi
+        if [[ "$porta" =~ ^[0-9]+$ ]] && [ "$porta" -ge 1 ] && [ "$porta" -le 65535 ]; then
+          break
+        fi
+        echo "Porta inválida: use um inteiro entre 1 e 65535." >&2
+      done
+      ;;
+  esac
+fi
 
-# 5) Build da imagem (se faltar ou com --build).
+# 5) Build da imagem (se faltar ou com --build). O contexto é a raiz do repo.
 if [ "$BUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "Buildando imagem ${IMAGE}..."
-  docker build -t "$IMAGE" .
+  docker build -t "$IMAGE" -f "$DOCKERFILE" .
 fi
 
 # 6) Substitui container anterior, se existir.
@@ -152,20 +169,16 @@ docker run -d --name "$CONTAINER" \
 # 9) Aguarda a API ficar saudável (Chrome/CDP demoram alguns segundos).
 echo "Aguardando a API responder em http://127.0.0.1:${porta}/health..."
 ok=0
-if command -v curl >/dev/null 2>&1; then
-  for _ in $(seq 1 90); do
-    if curl -fsS "http://127.0.0.1:${porta}/health" >/dev/null 2>&1; then
-      ok=1
-      break
-    fi
-    if ! docker ps -q -f "name=^${CONTAINER}$" | grep -q .; then
-      break
-    fi
-    sleep 1
-  done
-else
-  echo "curl não encontrado; pulando health check." >&2
-fi
+for _ in $(seq 1 90); do
+  if curl -fsS "http://127.0.0.1:${porta}/health" >/dev/null 2>&1; then
+    ok=1
+    break
+  fi
+  if ! docker ps -q -f "name=^${CONTAINER}$" | grep -q .; then
+    break
+  fi
+  sleep 1
+done
 
 if [ "$ok" = "1" ]; then
   # 10) Valida saída IPv6 exigida pelo desafio Turnstile antes de anunciar.

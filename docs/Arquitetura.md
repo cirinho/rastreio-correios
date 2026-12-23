@@ -283,7 +283,7 @@ flowchart TD
 ### Detalhamento normativo dos contratos `AD-n`
 
 #### AD-1 — Chrome headed sob Xvfb via CDP direto em porta fixa `9333` `[ADOPTED]`
-- **Binds:** `E01`, `E03` (`app/worker/portal.py`, `Dockerfile`, `docker/entrypoint.sh`)
+- **Binds:** `E01`, `E03` (`app/worker/portal.py`, `docker/Dockerfile`, `docker/entrypoint.sh`)
 - **Prevents:** Rejeição do desafio Turnstile causada por modo `--headless` ou pela ativação de `navigator.webdriver` em portas dinâmicas.
 - **Rule:** O container inicia `Xvfb :99` e `google-chrome-stable` headed com `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9333` e `--user-data-dir=/data/chrome-profile` (flag `--no-sandbox` controlada por `CHROME_NO_SANDBOX`). `portal.py` comunica via CDP HTTP/WebSocket enxuto (`httpx` + `websockets`) sem injetar scripts de automação.
 - **Why:** Validado em 22/12/2026 como única combinação estável que resolve o Turnstile invisível dentro de `OKR-1 (< 15 s)`.
@@ -319,7 +319,7 @@ flowchart TD
 - **Why:** Fecha definitivamente **OQ-2** e **OQ-3** com ergonomia máxima para integrações em lote e `OKR-5` (`INV-6`, `INV-10`).
 
 #### AD-7 — Supervisão de processos no container e contrato `/health` profundo `[ADOPTED]`
-- **Binds:** `E03` (`Dockerfile`, `docker/entrypoint.sh`, `app/main.py`, `app/worker/portal.py`)
+- **Binds:** `E03` (`docker/Dockerfile`, `docker/entrypoint.sh`, `app/main.py`, `app/worker/portal.py`)
 - **Prevents:** Falso-positivo de saúde onde o FastAPI responde `200` enquanto o Chrome ou o Xvfb caíram.
 - **Rule:** `tini` opera como PID 1 e `entrypoint.sh` monitora `Xvfb`, `google-chrome-stable` e `uvicorn` (encerrando o container para restart limpo pelo Swarm se qualquer processo base morrer, além de reconexão/reabertura de aba por `portal.py`). `GET /health` consulta ativamente `/json/version` no CDP `:9333` (timeout `<= 2 s`) e devolve `200` apenas com API + Chrome operacionais (`503` caso contrário).
 - **Why:** Atende ao aceite operacional de container com 1 comando e auto-cura no Docker Swarm/Portainer.
@@ -437,7 +437,7 @@ flowchart TD
 | `app/worker/portal.py` | Cliente CDP `:9333`, ciclo de vida de `/app/index.php`, espera/clique Turnstile e retry único de `403`. | `E01`, `E02` |
 | `app/worker/parser.py` | Funções puras `parse_resultado_single()` e `parse_resultado_multi()` isolando o formato dos Correios. | `E01`, `E02` |
 | `docker/entrypoint.sh` | Inicialização ordenada e supervisionada: `Xvfb :99` -> `Chrome :9333` -> `uvicorn --workers 1`. | `E03` |
-| `Dockerfile` | Imagem `linux/amd64` autocontida com healthcheck em `GET /health`. | `E03` |
+| `docker/Dockerfile` | Imagem `linux/amd64` autocontida com healthcheck em `GET /health`. | `E03` |
 | `tests/fixtures/` | Payloads JSON reais capturados (`single_transito.json`, `single_entregue.json`, `single_periodo_invalido.json`, `multi_misto.json`). | `E01`, `E02` |
 | `tests/test_*.py` | `test_parser.py`, `test_service.py` (cache, dedupe, fila, pacing) e `test_api.py` (contratos HTTP e auth). | `E01`, `E02`, `E03` |
 | `docs/` | `ProductBrief.md`, `PRD.md`, `Arquitetura.md` e `UX-Design.md`. | Planejamento / `E03` |
@@ -498,7 +498,7 @@ flowchart TB
 | **CAP-2 — Proteção da capacidade** | `E01`, `E02` | `service.py`, `config.py` | `AD-2`, `AD-3`, `AD-4`, `INV-2`, `INV-3`, `INV-4`, `INV-5` |
 | **CAP-3 — Normalização e erros** | `E01`, `E02` | `worker/parser.py`, `schemas.py`, `exceptions.py`, `main.py` | `AD-6`, `AD-8`, `INV-6`, `INV-7`, `INV-10` |
 | **CAP-4 — Rastreio em lote** | `E02` | `main.py`, `schemas.py`, `service.py`, `worker/portal.py`, `worker/parser.py` | `AD-3`, `AD-4`, `AD-6`, `INV-3`, `INV-6` |
-| **CAP-5 — Operação e diagnóstico** | `E03` | `Dockerfile`, `docker/entrypoint.sh`, `main.py` (`/health`, logs) | `AD-1`, `AD-7`, `AD-8`, `INV-9` |
+| **CAP-5 — Operação e diagnóstico** | `E03` | `docker/Dockerfile`, `docker/entrypoint.sh`, `main.py` (`/health`, logs) | `AD-1`, `AD-7`, `AD-8`, `INV-9` |
 
 ---
 

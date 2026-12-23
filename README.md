@@ -125,11 +125,16 @@ curl -s http://localhost:8000/v1/rastreio/JN123456789BR | jq
 | `PACE_MAX` / `PACE_WINDOW_MIN` | `8` / `10` | teto de envios ao portal por janela |
 | `QUEUE_MAX_SIZE` / `QUEUE_TIMEOUT_SEC` | `16` / `25` | fila FIFO máxima e espera máxima |
 | `TURNSTILE_TIMEOUT_SEC` | `12` | tempo máximo para o token do Turnstile |
-| `CHROME_CDP_URL` | `http://127.0.0.1:9333` | porta de debug do Chrome (fixa) |
+| `CHROME_CDP_URL` | `http://127.0.0.1:9333` | URL local do CDP do Chrome (derivada de `CHROME_CDP_PORT` no container se omitida) |
+| `CHROME_CDP_PORT` | `9333` | porta local do CDP aberta pelo entrypoint; deve casar com `CHROME_CDP_URL` |
 | `CHROME_USER_DATA_DIR` | `/data/chrome-profile` | perfil persistente do Chrome |
 | `CHROME_NO_SANDBOX` | `true` | adiciona `--no-sandbox` ao Chrome |
+| `DISPLAY` | `:99` | display X do Xvfb/Chrome dentro do container |
 | `LOG_LEVEL` | `INFO` | nível dos logs JSON |
 | `TZ` | `America/Sao_Paulo` | fuso dos horários exibidos |
+
+O contrato completo das variáveis, agrupado e com valores possíveis e padrão, está em
+[`.env.example`](.env.example). Copie para `.env` e nunca versione o `.env`.
 
 ## Requisitos
 
@@ -138,40 +143,81 @@ curl -s http://localhost:8000/v1/rastreio/JN123456789BR | jq
 
 ## Docker
 
-Build local (um comando):
+Os ativos Docker ficam em `docker/`:
 
-```bash
-docker build -t rastreio-correios:local .
+```text
+docker/
+  Dockerfile             # imagem python:3.12-slim + Chrome + Xvfb + tini
+  entrypoint.sh          # Xvfb + Chrome + uvicorn supervisionados
+  run.sh                 # execução standalone em Docker (gera .env/token)
+  docker-compose.yml     # exemplo com Docker Compose (host network)
+  rastreio-correios.yml  # exemplo de stack Swarm (1 réplica, secret externo)
+  deploy.sh              # build/validação imutável e verificação sem mutação
 ```
 
-Execução (uma réplica, `shm_size` de 512m, perfil do Chrome persistente,
-host network — a API escuta direto na porta `PORT` do host):
+Build (contexto na raiz, um comando):
 
 ```bash
-docker run -d --name rastreio-correios \
-  --network host \
-  --restart unless-stopped \
-  --shm-size=512m \
-  -v rastreio-chrome:/data/chrome-profile \
-  -e PORT=8000 \
-  -e API_TOKEN=seu-token \
-  rastreio-correios:local
+docker build -f docker/Dockerfile -t rastreio-correios:local .
+```
+
+Antes de subir, crie o `.env` sem sobrescrever um existente e preencha `API_TOKEN`
+(ex.: `openssl rand -hex 32`) ou `API_TOKEN_FILE`; com ambos vazios as rotas
+`/v1/rastreio*` ficam sem autenticação. O `./docker/run.sh` gera o token automaticamente.
+
+```bash
+cp -n .env.example .env
+# edite .env e defina API_TOKEN (ou API_TOKEN_FILE) antes de subir
+```
+
+Execução manual (uma réplica, `shm_size` de 512m, perfil do Chrome persistente,
+`host network` — a API escuta direto na porta `PORT` do host; o bloco recusa
+`.env` sem token):
+
+```bash
+if grep -Eq '^(API_TOKEN|API_TOKEN_FILE)=[^[:space:]]' .env; then
+  docker run -d --name rastreio-correios \
+    --network host \
+    --restart unless-stopped \
+    --shm-size=512m \
+    -v rastreio-chrome:/data/chrome-profile \
+    --env-file .env \
+    rastreio-correios:local
+else
+  echo 'Preencha API_TOKEN ou API_TOKEN_FILE no .env antes de subir.' >&2
+fi
+```
+
+Alternativa declarativa com Compose usando o mesmo `.env` já preenchido:
+
+```bash
+if grep -Eq '^(API_TOKEN|API_TOKEN_FILE)=[^[:space:]]' .env; then
+  docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+else
+  echo 'Preencha API_TOKEN ou API_TOKEN_FILE no .env antes de subir.' >&2
+fi
 ```
 
 - **`--shm-size=512m`** é obrigatório para o Chrome não cair por falta de `/dev/shm`.
-- O container roda em **host network** (a API usa a porta de `PORT` no host e o CDP
-  permanece em `127.0.0.1:9333`) e exige **saída IPv6** — o `run.sh` valida isso
-  automaticamente.
+- O container roda em **host network** (a API usa a porta de `PORT`, padrão `8000`,
+  no host e o CDP permanece em `127.0.0.1:9333`) e exige **saída IPv6** — o
+  `docker/run.sh` valida isso automaticamente.
 - A imagem traz `python:3.12-slim` + Google Chrome + Xvfb + `tini`; o entrypoint sobe o Xvfb,
-  o Chrome (`127.0.0.1:9333`, headed) e o uvicorn com supervisão (se Xvfb/Chrome/API cair, o
-  container encerra e o Swarm/Portainer reinicia).
+  o Chrome (`127.0.0.1:<CHROME_CDP_PORT>`, headed) e o uvicorn com supervisão (se Xvfb/Chrome/API
+  cair, o container encerra e o gerenciador reinicia).
 - `CHROME_NO_SANDBOX=true` é o padrão (adiciona `--no-sandbox`); pode desligar com
-  `-e CHROME_NO_SANDBOX=false` quando o kernel permitir sandbox.
+  `-e CHROME_NO_SANDBOX=false` quando o kernel permitir sandbox. Se `CHROME_CDP_URL`
+  não for definida, o entrypoint usa `http://127.0.0.1:${CHROME_CDP_PORT}`.
 - `HEALTHCHECK` do Docker chama `GET /health` (HTTP 503 quando o CDP não responde).
-- Em Swarm/Portainer: `replicas: 1` por IP de saída (a fila e a janela 8/10 min são em memória)
-  e volume persistente em `/data/chrome-profile`.
+- O exemplo de stack Swarm em `docker/rastreio-correios.yml` usa `replicas: 1` (a fila e a
+  janela 8/10 min são em memória), volume persistente em `/data/chrome-profile`, segredo
+  externo `rastreio_correios_api_token` e rede externa `host`.
+- `docker/deploy.sh` constrói/valida a imagem com tag imutável, valida pré-requisitos do
+  Swarm e verifica o serviço já implantado (`--verify-only`); ele **não** altera stack,
+  serviços ou segredos — a referência da imagem na stack é atualizada no gerenciador da stack.
+  Consulte `./docker/deploy.sh --help`.
 - Publicação no `ghcr.io/cirinho/rastreio-correios` é decisão de implantação (OQ-4).
-- **Operação completa** (Swarm/Portainer, IPv6, segredos, logs e OQ-4/OQ-5) em
+- **Operação completa** (Swarm, IPv6, segredos, logs e OQ-4/OQ-5) em
   [docs/OPERACAO.md](docs/OPERACAO.md).
 
 ## Desenvolvimento
@@ -196,7 +242,12 @@ app/
     cdp.py         # cliente WebSocket CDP
     parser.py      # resultado.php / rastroMulti.php -> JSON normalizado
 docker/
-  entrypoint.sh    # Xvfb + Chrome + uvicorn supervisionados
+  Dockerfile        # imagem python:3.12-slim + Chrome + Xvfb + tini
+  entrypoint.sh     # Xvfb + Chrome + uvicorn supervisionados
+  run.sh            # execução standalone local (gera .env/token)
+  docker-compose.yml
+  rastreio-correios.yml
+  deploy.sh
 tests/
   fixtures/        # respostas capturadas do portal
 ```
@@ -206,19 +257,19 @@ tests/
 Consulta apenas dados públicos do portal, em volume baixo (fila + cache + pacing).
 Não use para varredura em massa. A responsabilidade pelo uso é de quem opera.
 
-## Inicializando com `run.sh`
+## Inicializando com `docker/run.sh`
 
-Modo mais simples para subir o sistema em Docker local:
+Modo mais simples para subir o sistema em Docker standalone:
 
 1. Na raiz do repositório, execute:
 
    ```bash
-   ./run.sh
+   ./docker/run.sh
    ```
 
 2. Na primeira execução o script prepara tudo sozinho:
-   - cria o `.env.example` (chave `API_TOKEN=`) se não existir;
-   - copia o `.env.example` para `.env` se `.env` não existir;
+   - exige `.env.example` na raiz e copia para `.env` se `.env` não existir
+     (`.env.example` é a fonte única das variáveis);
    - gera o token automaticamente com `openssl rand -hex 32` e grava em `.env`
      **sem exibi-lo no terminal** (nada de token em histórico de shell).
 
@@ -230,8 +281,9 @@ Modo mais simples para subir o sistema em Docker local:
    **saída IPv6** — valida `https://challenges.cloudflare.com` antes de anunciar
    "Sistema no ar" — e usa `--restart unless-stopped`.
 
-   Flags: `./run.sh --build` força o rebuild da imagem; `./run.sh --help`
-   mostra as opções. Reexecutar `./run.sh` (com ou sem `--build`) com o
+   Flags: `./docker/run.sh --build` força o rebuild da imagem; `--port <porta>`
+   escolhe a porta sem perguntar; `--yes` usa a porta padrão; `--help` mostra
+   as opções. Reexecutar `./docker/run.sh` (com ou sem `--build`) com o
    container rodando substitui o container anterior.
 
 4. Para consumir a API sem expor o token no histórico:

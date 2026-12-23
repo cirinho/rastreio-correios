@@ -1,6 +1,7 @@
 .git
 .gitignore
 .env
+.env.*
 .venv
 __pycache__
 *.pyc
@@ -15,3 +16,8 @@ docs
 skills-lock.json
 data
 *.log
+docker/deploy.sh
+docker/run.sh
+docker/docker-compose.yml
+docker/rastreio-correios.yml
+docker/tests

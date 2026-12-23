@@ -1,0 +1,32 @@
+# =============================================================================
+# Exemplo de execução com Docker Compose (Linux, --network host)
+# =============================================================================
+# Requer .env na raiz (crie sem sobrescrever com `cp -n .env.example .env` e
+# preencha API_TOKEN ou API_TOKEN_FILE) e saída IPv6 no host para o desafio
+# Turnstile. Com ambos vazios a API fica sem autenticação.
+# O host network expõe a API direto na porta de PORT e mantém o CDP do Chrome
+# restrito a 127.0.0.1:9333.
+# Uso (com .env já preenchido e guarda de autenticação):
+#   if grep -Eq '^(API_TOKEN|API_TOKEN_FILE)=[^[:space:]]' .env; then
+#     docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+#   fi
+# =============================================================================
+
+services:
+  rastreio-correios:
+    image: rastreio-correios:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: rastreio-correios
+    restart: unless-stopped
+    network_mode: host
+    shm_size: 512m
+    env_file:
+      - ../.env
+    volumes:
+      - rastreio-chrome:/data/chrome-profile
+
+volumes:
+  rastreio-chrome:
+    name: rastreio-chrome

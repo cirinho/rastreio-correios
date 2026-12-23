@@ -14,24 +14,51 @@ no OpenAPI em `http://<host>:8000/docs`.
 
 ## 2. Build e execução em um comando
 
+Crie o `.env` sem sobrescrever um existente e preencha `API_TOKEN` (ex.:
+`openssl rand -hex 32`) ou `API_TOKEN_FILE`; com ambos vazios a API fica aberta
+em `/v1/rastreio*`. O bootstrap `./docker/run.sh` gera o token automaticamente.
+
 ```bash
-docker build -t rastreio-correios:local . \
-  && docker run -d --name rastreio-correios --restart unless-stopped \
-       -p 8000:8000 --shm-size=512m \
-       -v rastreio-chrome:/data/chrome-profile \
-       -e API_TOKEN='troque-este-token' \
-       rastreio-correios:local
+cp -n .env.example .env
+# edite .env e defina API_TOKEN (ou API_TOKEN_FILE) antes de subir
+```
+
+```bash
+if grep -Eq '^(API_TOKEN|API_TOKEN_FILE)=[^[:space:]]' .env; then
+  docker build -f docker/Dockerfile -t rastreio-correios:local . \
+    && docker run -d --name rastreio-correios --network host --restart unless-stopped \
+         --shm-size=512m -v rastreio-chrome:/data/chrome-profile \
+         --env-file .env rastreio-correios:local
+else
+  echo 'Preencha API_TOKEN ou API_TOKEN_FILE no .env antes de subir.' >&2
+fi
+```
+
+Alternativa com bootstrap local (gera `.env`/token e valida IPv6): `./docker/run.sh`.
+
+Alternativa declarativa (mesmo `.env` já preenchido, com guarda de autenticação):
+
+```bash
+if grep -Eq '^(API_TOKEN|API_TOKEN_FILE)=[^[:space:]]' .env; then
+  docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+else
+  echo 'Preencha API_TOKEN ou API_TOKEN_FILE no .env antes de subir.' >&2
+fi
 ```
 
 - `--shm-size=512m` evita crash do Chrome por `/dev/shm` pequeno (padrão 64m).
-- A imagem roda `tini` → `docker/entrypoint.sh`, que supervisiona `Xvfb :99`,
-  `google-chrome-stable` (headed, CDP `127.0.0.1:9333`) e `uvicorn --workers 1`.
-  Se qualquer processo base cair, o container encerra e o `--restart`/Swarm reinicia.
-- A porta CDP `9333` escuta só em `127.0.0.1` dentro do container; exponha apenas `8000`.
-- `CHROME_NO_SANDBOX=true` (padrão) adiciona `--no-sandbox` ao Chrome; para desligar use
-  `-e CHROME_NO_SANDBOX=false` (requer kernel com user namespaces).
 - O container roda como usuário não-root `appuser`; em bind mount, garanta escrita em
   `/data/chrome-profile` para esse usuário (volume nomeado já herda a permissão da imagem).
+- A imagem roda `tini` → `entrypoint.sh`, que supervisiona `Xvfb :99`,
+  `google-chrome-stable` (headed, CDP `127.0.0.1:9333` por padrão) e `uvicorn --workers 1`.
+  Se qualquer processo base cair, o container encerra e o `--restart`/Swarm reinicia.
+- Com `--network host`, a API escuta em `PORT` (padrão `8000`) direto no host; a porta CDP
+  (`CHROME_CDP_PORT`, padrão `9333`) escuta só em `127.0.0.1` dentro do container.
+  Não use `-p`: a rede host já expõe a API e preserva a saída IPv6.
+- `CHROME_NO_SANDBOX=true` (padrão) adiciona `--no-sandbox` ao Chrome; para desligar use
+  `CHROME_NO_SANDBOX=false` no `.env` (requer kernel com user namespaces).
+- Se `CHROME_CDP_URL` não for definida, o entrypoint usa
+  `http://127.0.0.1:${CHROME_CDP_PORT}`.
 - O Chrome recebe `--disable-dev-shm-usage`; com isso a API funciona também com o
   `/dev/shm` padrão de 64 MB (caso em que `shm_size` não é aplicado, como no stack deploy).
   `--shm-size=512m` segue recomendado no `docker run` standalone.
@@ -63,65 +90,23 @@ primeira consulta abrir `/app/index.php`. O critério de `200` é `chrome_conect
 ## 4. Docker Swarm / Portainer (BrLink)
 
 Manifesto de referência (segredo via Docker secret, réplica única, rede `host` do Swarm
-para saída IPv6):
-
-```yaml
-version: "3.8"
-services:
-  rastreio-correios:
-    image: rastreio-correios:0.1.0   # ou ghcr.io/cirinho/rastreio-correios:<tag> (OQ-4)
-    networks:
-      hostnet: {}                     # rede Swarm `host` (driver host, IPv6 do nó)
-    environment:
-      API_TOKEN_FILE: /run/secrets/rastreio_api_token
-      PORT: "18000"                   # 8000 já é publicada pelo whisper no nó hermes
-      CHROME_CDP_PORT: "19333"
-      CHROME_CDP_URL: http://127.0.0.1:19333
-      CHROME_NO_SANDBOX: "true"
-      CHROME_USER_DATA_DIR: /data/chrome-profile
-      TZ: America/Bahia
-    secrets:
-      - rastreio_api_token
-    volumes:
-      - chrome_profile:/data/chrome-profile
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:18000/health >/dev/null || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 25s
-    deploy:
-      mode: replicated
-      replicas: 1
-      placement:
-        constraints:
-          - node.hostname == hermes
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 1024M
-        reservations:
-          cpus: "0.25"
-          memory: 512M
-      restart_policy:
-        condition: on-failure
-        delay: 10s
-        max_attempts: 0
-volumes:
-  chrome_profile:
-networks:
-  hostnet:
-    external: true
-    name: host
-secrets:
-  rastreio_api_token:
-    external: true
-```
+para saída IPv6, volume persistente, `PORT=18000`, `CHROME_CDP_PORT=19333` e placement
+`hermes`) versionado em [`docker/rastreio-correios.yml`](../docker/rastreio-correios.yml).
+O segredo externo esperado é `rastreio_correios_api_token`, apontado por `API_TOKEN_FILE`
+em `/run/secrets/rastreio_correios_api_token`; ajuste imagem, nó e nomes ao ambiente.
 
 Criar o segredo antes do deploy (nunca no repositório):
 
 ```bash
-printf '%s' 'troque-este-token' | docker secret create rastreio_api_token -
+printf '%s' 'troque-este-token' | docker secret create rastreio_correios_api_token -
+```
+
+O `docker/deploy.sh` pode validar os pré-requisitos e verificar o serviço já implantado,
+sem alterar a stack:
+
+```bash
+./docker/deploy.sh --preflight
+./docker/deploy.sh --verify-only --image rastreio-correios:0.1.0
 ```
 
 Notas para o Swarm (verificadas em 23/12/2026 no Portainer 2.45.5 / Swarm da BrLink):

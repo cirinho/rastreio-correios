@@ -30,3 +30,66 @@ verify = "Validar OpenAPI com cliente ASGI. Operador confere healthcheck, saída
 refine = true
 references = ["docs/PRD.md — E03 e Decisões e riscos; UX-Design.md — Checklist e jornada UJ-3"]
 
+[[entry]]
+id = 3
+type = "story"
+title = "Layout Docker em docker/"
+covers = ["E03-REQ-0301", "E03-REQ-0302", "E03-REQ-0303", "E03-REQ-0304"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-9"]
+context = ["docs/Arquitetura.md", "docs/OPERACAO.md", "README.md"]
+after = [1, 2]
+hitl = false
+risk = "medium"
+description = "Layout Docker em docker/."
+verify = "bash -n, build/validacao offline, docker compose config e docker stack config; testes de scripts e env."
+refine = true
+references = ["docs/Arquitetura.md — AD-7; docs/OPERACAO.md — execução e stack; README.md — Docker"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Contrato completo de .env.example"
+covers = ["E03-REQ-0401", "E03-REQ-0402", "E03-REQ-0403"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-9"]
+context = ["docs/Arquitetura.md", "docs/OPERACAO.md", "README.md"]
+after = [1, 2]
+hitl = false
+risk = "low"
+description = "Contrato completo de .env.example."
+verify = "pytest tests/test_env_example.py tests/test_docker_scripts.py; run.sh cria .env 600 e token sem exibir."
+refine = true
+references = ["app/config.py — Settings; docker/entrypoint.sh — bootstrap; README.md — configuração"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "deploy.sh seguro para stack gerenciada"
+covers = ["E03-REQ-0501", "E03-REQ-0502", "E03-REQ-0503", "E03-REQ-0504"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-9"]
+context = ["docs/Arquitetura.md", "docs/OPERACAO.md", "README.md"]
+after = [3, 4]
+hitl = true
+risk = "high"
+description = "deploy.sh seguro para stack gerenciada."
+verify = "bash -n docker/deploy.sh e testes offline com docker mock cobrindo build, preflight, verificacao, falhas e ausencia de mutacao."
+refine = true
+references = ["docs/OPERACAO.md — stack, saude e IPv6; referencias jocastro/monizdearagao — preflight, tag imutavel e testes"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Documentação Docker/env e aceite final"
+covers = ["E03-REQ-0601", "E03-REQ-0602", "E03-REQ-0603"]
+okrs = ["OKR-3"]
+invariants = ["INV-2", "INV-9"]
+context = ["README.md", "docs/OPERACAO.md", "docs/Arquitetura.md"]
+after = [3, 4, 5]
+hitl = false
+risk = "low"
+description = "Documentação Docker/env e aceite final."
+verify = "pytest completo, bash -n, compose/stack config, git diff --check e revisao independente paralela antes do commit."
+refine = true
+references = ["README.md — Docker, execucao e configuracao; docs/OPERACAO.md — operacao e stack; docs/Arquitetura.md — deployment"]
