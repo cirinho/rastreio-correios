@@ -12,7 +12,6 @@ IMAGE="rastreio-correios:local"
 CONTAINER="rastreio-correios"
 VOLUME="rastreio-chrome"
 DEFAULT_PORT=8000
-CONTAINER_PORT=8000
 
 BUILD=0
 HELP=0
@@ -56,8 +55,10 @@ if [ ! -f "$ENV_EXAMPLE" ]; then
 # Copie para .env (o run.sh faz isso automaticamente se .env não existir):
 #   cp .env.example .env
 #
-# Token Bearer obrigatório nas rotas /v1/rastreio*.
-# Se vazio, o run.sh gera um token automaticamente com openssl rand -hex 32.
+# Token Bearer opcional na API:
+# - vazio: as rotas /v1/rastreio* ficam sem autenticação;
+# - preenchido: as rotas passam a exigir Authorization: Bearer <token>.
+# O run.sh gera um token automaticamente (openssl rand -hex 32) se estiver vazio.
 API_TOKEN=
 
 # Opcionais (padrões da API):
@@ -118,11 +119,6 @@ case "${resposta:-}" in
     ;;
 esac
 
-if command -v ss >/dev/null 2>&1 && [ -n "$(ss -tlnH "sport = :${porta}" 2>/dev/null)" ]; then
-  echo "Erro: porta ${porta} já está em uso. Escolha outra." >&2
-  exit 1
-fi
-
 # 5) Build da imagem (se faltar ou com --build).
 if [ "$BUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "Buildando imagem ${IMAGE}..."
@@ -135,16 +131,25 @@ if [ -n "$(docker ps -aq -f "name=^${CONTAINER}$")" ]; then
   docker rm -f "$CONTAINER" >/dev/null
 fi
 
-# 7) Sobe o container.
+# 7) Verifica a porta no host depois de liberar a do container anterior
+#    (host network: a API escuta direto na porta escolhida).
+if command -v ss >/dev/null 2>&1 && [ -n "$(ss -tlnH "sport = :${porta}" 2>/dev/null)" ]; then
+  echo "Erro: porta ${porta} já está em uso por outro processo. Escolha outra." >&2
+  exit 1
+fi
+
+# 8) Sobe o container em host network (a API usa a porta escolhida no host;
+#    o CDP do Chrome permanece em 127.0.0.1:9333).
 docker run -d --name "$CONTAINER" \
-  -p "${porta}:${CONTAINER_PORT}" \
+  --network host \
+  --restart unless-stopped \
   --shm-size=512m \
   -v "${VOLUME}:/data/chrome-profile" \
   --env-file "$ENV_FILE" \
-  -e PORT="${CONTAINER_PORT}" \
+  -e PORT="${porta}" \
   "$IMAGE" >/dev/null
 
-# 8) Aguarda a API ficar saudável (Chrome/CDP demoram alguns segundos).
+# 9) Aguarda a API ficar saudável (Chrome/CDP demoram alguns segundos).
 echo "Aguardando a API responder em http://127.0.0.1:${porta}/health..."
 ok=0
 if command -v curl >/dev/null 2>&1; then
@@ -163,6 +168,14 @@ else
 fi
 
 if [ "$ok" = "1" ]; then
+  # 10) Valida saída IPv6 exigida pelo desafio Turnstile antes de anunciar.
+  codigo_ipv6="$(docker exec "$CONTAINER" curl -6 -fsS -o /dev/null -w '%{http_code}' https://challenges.cloudflare.com 2>/dev/null || true)"
+  if [ "$codigo_ipv6" != "200" ]; then
+    echo "Erro: sem saída IPv6 do container (https://challenges.cloudflare.com respondeu '${codigo_ipv6:-nenhuma}')." >&2
+    echo "O host precisa de IPv6 de saída; veja docs/OPERACAO.md." >&2
+    docker logs "$CONTAINER" >&2 || true
+    exit 1
+  fi
   echo "Sistema no ar: http://localhost:${porta} (docs em /docs)."
   echo "Para usar o token sem exibi-lo no histórico:"
   echo "  source .env && curl -H \"Authorization: Bearer \$API_TOKEN\" http://localhost:${porta}/v1/rastreio/AA123456789BR"
