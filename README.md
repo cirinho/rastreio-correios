@@ -144,17 +144,24 @@ Build local (um comando):
 docker build -t rastreio-correios:local .
 ```
 
-Execução (uma réplica, `shm_size` de 512m, perfil do Chrome persistente):
+Execução (uma réplica, `shm_size` de 512m, perfil do Chrome persistente,
+host network — a API escuta direto na porta `PORT` do host):
 
 ```bash
-docker run -d --name rastreio-correios -p 8000:8000 \
+docker run -d --name rastreio-correios \
+  --network host \
+  --restart unless-stopped \
   --shm-size=512m \
   -v rastreio-chrome:/data/chrome-profile \
+  -e PORT=8000 \
   -e API_TOKEN=seu-token \
   rastreio-correios:local
 ```
 
 - **`--shm-size=512m`** é obrigatório para o Chrome não cair por falta de `/dev/shm`.
+- O container roda em **host network** (a API usa a porta de `PORT` no host e o CDP
+  permanece em `127.0.0.1:9333`) e exige **saída IPv6** — o `run.sh` valida isso
+  automaticamente.
 - A imagem traz `python:3.12-slim` + Google Chrome + Xvfb + `tini`; o entrypoint sobe o Xvfb,
   o Chrome (`127.0.0.1:9333`, headed) e o uvicorn com supervisão (se Xvfb/Chrome/API cair, o
   container encerra e o Swarm/Portainer reinicia).
@@ -198,6 +205,50 @@ tests/
 
 Consulta apenas dados públicos do portal, em volume baixo (fila + cache + pacing).
 Não use para varredura em massa. A responsabilidade pelo uso é de quem opera.
+
+## Inicializando com `run.sh`
+
+Modo mais simples para subir o sistema em Docker local:
+
+1. Na raiz do repositório, execute:
+
+   ```bash
+   ./run.sh
+   ```
+
+2. Na primeira execução o script prepara tudo sozinho:
+   - cria o `.env.example` (chave `API_TOKEN=`) se não existir;
+   - copia o `.env.example` para `.env` se `.env` não existir;
+   - gera o token automaticamente com `openssl rand -hex 32` e grava em `.env`
+     **sem exibi-lo no terminal** (nada de token em histórico de shell).
+
+3. O script pergunta se a API deve subir na porta padrão `8000` — responda `n`
+   para escolher outra porta — e inicia o container `rastreio-correios`.
+
+   O container roda em **host network**: a API escuta direto na porta escolhida
+   no host e o CDP do Chrome permanece em `127.0.0.1:9333`. O script exige
+   **saída IPv6** — valida `https://challenges.cloudflare.com` antes de anunciar
+   "Sistema no ar" — e usa `--restart unless-stopped`.
+
+   Flags: `./run.sh --build` força o rebuild da imagem; `./run.sh --help`
+   mostra as opções. Reexecutar `./run.sh` (com ou sem `--build`) com o
+   container rodando substitui o container anterior.
+
+4. Para consumir a API sem expor o token no histórico:
+
+   ```bash
+   source .env
+   curl -H "Authorization: Bearer $API_TOKEN" http://localhost:<porta-escolhida>/v1/rastreio/AA123456789BR
+   ```
+
+   Os docs interativos ficam em `http://localhost:<porta-escolhida>/docs`
+   (botão **Authorize**).
+
+Alternativa manual ao token automático:
+
+```bash
+openssl rand -hex 32   # cole o resultado em API_TOKEN= no .env
+```
 
 ## Licença
 
